@@ -21,10 +21,15 @@ type
     Size: Int64;
   end;
 
+  // Called regularly while folders are scanned
+  // –егул€рно вызываетс€ во врем€ обхода папок
+  TScanStep = procedure of object;
+
   TSendList = class
   private
     FItems: TList;
     FCancel: PCancelFlag;
+    FOnStep: TScanStep;
     procedure Add(const FullName, RelName: WideString; IsDir: Boolean; Size: Int64);
     procedure ScanDir(const FullName, RelName: WideString);
     function GetItem(Index: Integer): TSendItem;
@@ -35,6 +40,7 @@ type
     constructor Create(ACancel: PCancelFlag);
     destructor Destroy; override;
     procedure AddPath(const Path: WideString);
+    property OnStep: TScanStep read FOnStep write FOnStep;
     property Count: Integer read GetCount;
     property Items[Index: Integer]: TSendItem read GetItem; default;
   end;
@@ -263,6 +269,8 @@ begin
     repeat
       if FCancel^ then
         Exit;
+      if Assigned(FOnStep) then
+        FOnStep;
       Name:=PWideChar(@Data.cFileName[0]);
       if (Name = '.') or (Name = '..') then
         Continue;

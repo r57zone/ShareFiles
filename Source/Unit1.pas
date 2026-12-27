@@ -578,7 +578,7 @@ var
   P: TPoint;
 begin
   case Msg.LParam of
-    WM_LBUTTONDBLCLK:
+    WM_LBUTTONUP, WM_LBUTTONDBLCLK:
       AppShow;
     WM_RBUTTONUP:
       begin
@@ -655,20 +655,21 @@ begin
     StartSending(Paths);
 end;
 
-// Start a transfer to the selected computer
-// Начинает передачу на выбранный компьютер
+// Start a transfer to the selected computer. While a transfer is running,
+// the files are added to it or put in the queue
+// Начинает передачу на выбранный компьютер. Если передача уже идёт,
+// файлы добавляются к ней или ставятся в очередь
 procedure TMain.StartSending(const Paths: TWideStringArray);
 begin
-  if (FSend = nil) and (FReceive = nil) and (Trim(CurAddress) = '') then
+  if Trim(CurAddress) = '' then
     ConnectionsForm.ShowModal;
   if Trim(CurAddress) = '' then
     Exit;
   if (FSend <> nil) or (FReceive <> nil) then begin
-    MessageBox(Handle, PChar(IDS_BUSY), PChar(Caption), MB_ICONINFORMATION);
-    Exit;
-  end;
-
-  BeginSend(Trim(CurAddress), Paths);
+    QueueSend(Trim(CurAddress), Paths);
+    ProcessQueue; // at once into the running transfer / сразу в идущую передачу
+  end else
+    BeginSend(Trim(CurAddress), Paths);
 end;
 
 procedure TMain.BeginSend(const Address: string; const Paths: TWideStringArray);
@@ -709,8 +710,26 @@ var
   Request: TSendRequest;
   Address: string;
 begin
-  if (FQueue.Count = 0) or FQueueBusy or FAsking or (FSend <> nil) or (FReceive <> nil) or
-     ConnectionsForm.Visible or SettingsForm.Visible then
+  if (FQueue.Count = 0) or FQueueBusy then
+    Exit;
+
+  // Same computer as the running transfer: add to it, no new confirmation needed
+  // Тот же компьютер, что и в идущей передаче: добавляем к ней без нового подтверждения
+  if FSend <> nil then begin
+    while FQueue.Count > 0 do begin
+      Request:=TSendRequest(FQueue[0]);
+      Address:=Request.Address;
+      if Address = '' then
+        Address:=Trim(CurAddress);
+      if not SameText(Address, FSend.Host) or not FSend.AddPaths(Request.Paths) then
+        Break;
+      FQueue.Delete(0);
+      Request.Free;
+    end;
+    Exit;
+  end;
+
+  if FAsking or (FReceive <> nil) or ConnectionsForm.Visible or SettingsForm.Visible then
     Exit;
   // A short pause, so that the receiver has finished the previous transfer
   // Короткая пауза, чтобы получатель успел завершить предыдущую передачу
@@ -849,6 +868,7 @@ procedure TMain.ShowProgress(const Status: TTransferStatus; Sending: Boolean);
 var
   Percent, FilePercent: Integer;
   Elapsed: Cardinal;
+  i, Waiting: Integer;
   S: string;
 begin
   case Status.Phase of
@@ -884,6 +904,13 @@ begin
         end;
         if FSpeed > 0 then
           S:=S + Format('  %.1f %s', [FSpeed / (1024 * 1024), IDS_MB_PER_SEC]);
+        // Files that wait for a transfer of their own
+        // Файлы, ожидающие отдельной передачи
+        Waiting:=0;
+        for i:=0 to FQueue.Count - 1 do
+          Inc(Waiting, Length(TSendRequest(FQueue[i]).Paths));
+        if Waiting > 0 then
+          S:=S + '  +' + IntToStr(Waiting);
         SetStatus(S);
       end;
   end;
@@ -1018,7 +1045,7 @@ begin
   FAboutOpen:=True;
   try
     Application.MessageBox(PChar(Caption + ' 2.0' + #13#10 +
-    IDS_LAST_UPDATE + ' 23.12.26' + #13#10 +
+    IDS_LAST_UPDATE + ' 27.12.26' + #13#10 +
     'https://r57zone.github.io' + #13#10 +
     'r57zone@gmail.com'), PChar(IDS_ABOUT_TITLE), MB_ICONINFORMATION or MB_SETFOREGROUND);
   finally

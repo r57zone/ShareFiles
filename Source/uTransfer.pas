@@ -71,6 +71,12 @@ type
     FChecksum: Boolean;
     FAbortLen: Integer;
     FPeerAborted: Boolean;
+    FPending: TWideStringArray; // added while running / добавлены во время передачи
+    FClosed: Boolean;           // too late to add more / добавлять уже поздно
+    FMoreTick: Cardinal;
+    procedure SendTotals;
+    procedure ScanStep;
+    function AddPending(CloseIfNone: Boolean): Boolean;
     function SendFile(Item: TSendItem): Boolean;
     procedure CheckPeer;
     function Transfer: TTransferOutcome;
@@ -79,6 +85,10 @@ type
   public
     constructor Create(const AHost: string; APort: Word; const APaths: TWideStringArray;
       AChecksum: Boolean);
+    // Add files to the running transfer; False if it is already finishing
+    // Добавляет файлы к идущей передаче; False, если она уже завершается
+    function AddPaths(const APaths: TWideStringArray): Boolean;
+    property Host: string read FHost;
   end;
 
   // Receives files
@@ -300,6 +310,85 @@ begin
   FChecksum:=AChecksum;
 end;
 
+// Called by the GUI thread
+// Вызывается потоком интерфейса
+function TSendThread.AddPaths(const APaths: TWideStringArray): Boolean;
+var
+  i, Count: Integer;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Result:=not FClosed and not FDone and not FCancelled;
+    if Result then begin
+      Count:=Length(FPending);
+      SetLength(FPending, Count + Length(APaths));
+      for i:=0 to High(APaths) do
+        FPending[Count + i]:=APaths[i];
+    end;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+// Tell the receiver (and the GUI) the new totals
+// Сообщает получателю (и интерфейсу) новые итоги
+procedure TSendThread.SendTotals;
+var
+  More: TMoreMsg;
+begin
+  More.Files:=FList.Files;
+  More.Dirs:=FList.Dirs;
+  More.Bytes:=FList.TotalBytes;
+  SetTotals(FList.Files, FList.TotalBytes);
+  SendFrame(FSock, fkMore, More, SizeOf(More));
+  FSock.Flush;
+  FMoreTick:=GetTickCount;
+end;
+
+// A long scan must not look like a dead connection to the receiver
+// Долгий обход папок не должен выглядеть для получателя как обрыв связи
+procedure TSendThread.ScanStep;
+begin
+  if GetTickCount - FMoreTick >= 1000 then begin
+    CheckPeer;
+    SendTotals;
+  end;
+end;
+
+// Scan the files added in the meantime; False if there are none.
+// CloseIfNone: from now on nothing more is accepted
+// Обходит добавленные тем временем файлы; False, если их нет.
+// CloseIfNone: после этого больше ничего не принимается
+function TSendThread.AddPending(CloseIfNone: Boolean): Boolean;
+var
+  Paths: TWideStringArray;
+  i: Integer;
+begin
+  EnterCriticalSection(FLock);
+  Paths:=FPending;
+  FPending:=nil;
+  Result:=Length(Paths) > 0;
+  if CloseIfNone and not Result then
+    FClosed:=True;
+  LeaveCriticalSection(FLock);
+  if not Result then
+    Exit;
+
+  FMoreTick:=GetTickCount;
+  FList.OnStep:=ScanStep;
+  try
+    for i:=0 to High(Paths) do
+    begin
+      CheckCancel;
+      FList.AddPath(Paths[i]);
+    end;
+  finally
+    FList.OnStep:=nil;
+  end;
+  CheckCancel;
+  SendTotals;
+end;
+
 // The receiver only talks during a transfer if it wants to stop it
 // Во время передачи получатель пишет только тогда, когда хочет её остановить
 procedure TSendThread.CheckPeer;
@@ -342,6 +431,7 @@ begin
     begin
       CheckCancel;
       CheckPeer;
+      AddPending(False); // show added files at once, even during a large file / сразу учитываем добавленное, даже во время большого файла
       Want:=DataChunkSize;
       if Left < Want then
         Want:=Left;
@@ -407,16 +497,21 @@ begin
     Start.Flags:=flagChecksum;
   SendFrame(FSock, fkBegin, Start, SizeOf(Start));
 
-  for i:=0 to FList.Count - 1 do
-  begin
-    CheckCancel;
-    CheckPeer;
-    Item:=FList[i];
-    if Item.IsDir then
-      SendName(FSock, fkDir, Item, 0, Item.RelName)
-    else
-      EndFile(SendFile(Item));
-  end;
+  i:=0;
+  repeat
+    while i < FList.Count do // the list may grow meanwhile / список может пополняться
+    begin
+      CheckCancel;
+      CheckPeer;
+      Item:=FList[i];
+      if Item.IsDir then
+        SendName(FSock, fkDir, Item, 0, Item.RelName)
+      else
+        EndFile(SendFile(Item));
+      Inc(i);
+      AddPending(False);
+    end;
+  until not AddPending(True);
 
   SetPhase(tpFinishing);
   SendSignal(FSock, fkDone);
@@ -693,6 +788,7 @@ function TReceiveThread.Transfer: TTransferOutcome;
 var
   Start: TBeginMsg;
   Reply: TResultMsg;
+  More: TMoreMsg;
   Len: Integer;
   Kind: Byte;
 begin
@@ -717,6 +813,14 @@ begin
         begin
           DiscardFile;
           CountFile(False);
+        end;
+      fkMore: // the sender added files / отправитель добавил файлы
+        begin
+          if Len <> SizeOf(More) then
+            raise EProtocolError.Create('Invalid totals');
+          Move(FPayload[0], More, SizeOf(More));
+          Start.Files:=More.Files;
+          SetTotals(More.Files, More.Bytes);
         end;
       fkDone: Break;
       fkAbort:

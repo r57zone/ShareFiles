@@ -1,6 +1,6 @@
 unit uProtocol;
 
-// ShareFiles protocol 2
+// ShareFiles protocol 3
 //
 // Every message is a frame:   [kind: 1 byte][payload length: 4 bytes LE][payload]
 //
@@ -13,12 +13,13 @@ unit uProtocol;
 //   DATA (up to 64 KB) ...        ->
 //   FILE_END (CRC32)              ->      (FILE_CANCEL instead if unreadable)
 //   ...                                   (no per-file acknowledgement)
+//   MORE (files, dirs, bytes)     ->      new totals: files were added meanwhile
 //   DONE                          ->
 //                                 <-      RESULT (files stored, files failed)
 //
 // Either side may send ABORT (reason) at any time between two frames.
 // Names are relative paths in UTF-16LE. All integers are little-endian.
-// Протокол ShareFiles 2: каждое сообщение - это кадр [тип: 1 байт][длина: 4 байта][данные].
+// Протокол ShareFiles 3 (MORE - новые итоги: во время передачи добавлены файлы): каждое сообщение - это кадр [тип: 1 байт][длина: 4 байта][данные].
 // Отправитель шлёт HELLO и ждёт ACCEPT или REJECT, затем BEGIN, для каждой папки DIR,
 // для каждого файла FILE, DATA..., FILE_END (или FILE_CANCEL) без подтверждения по файлам,
 // в конце DONE; получатель отвечает RESULT. ABORT можно послать между любыми кадрами.
@@ -31,7 +32,7 @@ uses
 
 const
   ProtocolMagic = $32544653; // 'SFT2'
-  ProtocolVersion = 2;
+  ProtocolVersion = 3;
 
   // Frame kinds
   // Типы кадров
@@ -47,6 +48,7 @@ const
   fkDone       = 10;
   fkResult     = 11;
   fkAbort      = 12;
+  fkMore       = 13;
 
   // Reasons of REJECT
   // Причины REJECT
@@ -83,6 +85,12 @@ type
     Dirs: LongWord;
     Bytes: Int64;
     Flags: LongWord;
+  end;
+
+  TMoreMsg = packed record // new totals of the transfer / новые итоги передачи
+    Files: LongWord;
+    Dirs: LongWord;
+    Bytes: Int64;
   end;
 
   TFileMsg = packed record // followed by the name / далее следует имя
@@ -158,7 +166,7 @@ var
   Header: TFrameHeader;
 begin
   Sock.Read(Header, SizeOf(Header), TimeoutMs);
-  if (Header.Len > MaxPayload) or (Header.Kind < fkHello) or (Header.Kind > fkAbort) then
+  if (Header.Len > MaxPayload) or (Header.Kind < fkHello) or (Header.Kind > fkMore) then
     raise EProtocolError.Create('Invalid data received (incompatible program version?)');
   Len:=Header.Len;
   if Len > 0 then
