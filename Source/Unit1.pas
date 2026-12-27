@@ -1,16 +1,27 @@
 unit Unit1;
 
+// Main window. All network and file work happens in the threads of uTransfer;
+// this unit only starts them and displays their state.
+// Главное окно. Вся работа с сетью и файлами идёт в потоках модуля uTransfer;
+// этот модуль только запускает их и показывает их состояние.
+
 interface
 
 uses
   Windows, Messages, SysUtils, Variants, Classes, Graphics, Controls, Forms,
-  Dialogs, ScktComp, StdCtrls, ComCtrls, ShellAPI, ExtCtrls, IniFiles,
-  Menus, ShlObj; // IdHashCRC
+  Dialogs, StdCtrls, ComCtrls, ShellAPI, ExtCtrls, IniFiles, Menus, ShlObj, WinSock,
+  uFiles, uTransfer, uTray;
 
 type
+  // Files passed with -f that wait to be sent
+  // Файлы, переданные с -f и ожидающие отправки
+  TSendRequest = class
+  public
+    Address: string; // empty: the selected computer / пусто: выбранный компьютер
+    Paths: TWideStringArray;
+  end;
+
   TMain = class(TForm)
-    ClientSocket: TClientSocket;
-    ServerSocket: TServerSocket;
     ProgressBar: TProgressBar;
     StatusBar: TStatusBar;
     DragAndDropImage: TImage;
@@ -27,75 +38,88 @@ type
     AbortBtn: TMenuItem;
     procedure FormCreate(Sender: TObject);
     procedure FormClose(Sender: TObject; var Action: TCloseAction);
-    procedure ClientSocketRead(Sender: TObject; Socket: TCustomWinSocket);
-    procedure ClientSocketError(Sender: TObject; Socket: TCustomWinSocket;
-      ErrorEvent: TErrorEvent; var ErrorCode: Integer);
-    procedure ClientSocketDisconnect(Sender: TObject;
-      Socket: TCustomWinSocket);
-    procedure ServerSocketClientConnect(Sender: TObject;
-      Socket: TCustomWinSocket);
-    procedure ServerSocketClientRead(Sender: TObject;
-      Socket: TCustomWinSocket);
-    procedure ServerSocketClientError(Sender: TObject;
-      Socket: TCustomWinSocket; ErrorEvent: TErrorEvent;
-      var ErrorCode: Integer);
     procedure AboutBtnClick(Sender: TObject);
     procedure ExitBtnClick(Sender: TObject);
-    procedure ServerSocketClientDisconnect(Sender: TObject;
-      Socket: TCustomWinSocket);
-    procedure FormCloseQuery(Sender: TObject; var CanClose: Boolean);
-    procedure ClientSocketConnect(Sender: TObject;
-      Socket: TCustomWinSocket);
     procedure ConSelBtnClick(Sender: TObject);
     procedure SettingsBtnClick(Sender: TObject);
-    procedure N5Click(Sender: TObject);
+    procedure AbortBtnClick(Sender: TObject);
+    procedure FormCloseQuery(Sender: TObject; var CanClose: Boolean);
   protected
-    procedure WMDropFiles (var Msg: TMessage); message wm_DropFiles;
+    procedure WMDropFiles(var Msg: TMessage); message WM_DROPFILES;
+    procedure WMCopyData(var Msg: TMessage); message WM_COPYDATA;
+    procedure WMTrayIcon(var Msg: TMessage); message WM_TRAYICON;
+    procedure WMSysCommand(var Msg: TWMSysCommand); message WM_SYSCOMMAND;
+    procedure WMQueryEndSession(var Msg: TWMQueryEndSession); message WM_QUERYENDSESSION;
+    procedure WMEndSession(var Msg: TWMEndSession); message WM_ENDSESSION;
   private
-    procedure AddDir(FolderPath: string);
-    procedure AddFile(FilePath: string);
-    procedure Send;
-    //procedure SendFileInChunks(const FilePath: string);
-    procedure ReceivedReset;
-    procedure SentReset;
-    { Private declarations }
+    FListener: TListenerThread;
+    FSend: TSendThread;
+    FReceive: TReceiveThread;
+    FRejects: TList;     // short-lived "busy" answers / краткоживущие ответы "занято"
+    FTimer: TTimer;
+    FAsking: Boolean;
+    FHidden: Boolean;    // the window is in the tray / окно свёрнуто в трей
+    FAllowClose: Boolean; // really exit / действительно выйти
+    FTrayTip: string;
+    FTrayMenu: TPopupMenu;
+    FBarHint: THintWindow; // percentage over the progress bar / проценты над полосой прогресса
+    FBarHintText: string;
+    FQueue: TList;       // TSendRequest
+    FQueueBusy: Boolean; // the computer is being selected / идёт выбор компьютера
+    FQueueTick: Cardinal; // end of the last transfer / конец последней передачи
+    FAboutOpen: Boolean;
+    FSpeedTick: Cardinal;
+    FSpeedBytes: Int64;
+    FSpeed: Double;      // bytes per second / байт в секунду
+    procedure CreateTrayMenu;
+    procedure QueueSend(const Address: string; const Paths: TWideStringArray);
+    procedure ProcessQueue;
+    procedure ClearQueue;
+    procedure BeginSend(const Address: string; const Paths: TWideStringArray);
+    function TrayHint: string;
+    procedure UpdateTray(Action: TTrayAction; const BalloonText: string = '');
+    procedure TimerTick(Sender: TObject);
+    procedure AcceptConnections;
+    procedure AskPermission;
+    procedure ShowProgress(const Status: TTransferStatus; Sending: Boolean);
+    procedure ShowResult(const Status: TTransferStatus; Sending: Boolean);
+    procedure UpdateBarHint;
+    procedure ResetSpeed;
+    procedure SetStatus(const S: string);
   public
-    { Public declarations }
+    procedure DefaultHandler(var Message); override;
+    procedure AppShow;
+    procedure AppHide;
+    procedure StartListener;
+    procedure StartSending(const Paths: TWideStringArray);
   end;
 
 var
   Main: TMain;
-  LastSentCommand, CurSendFile, CurReceivingFile, LocalPath, SavePath, CurAddress: string;
+  SavePath, CurAddress: string;
   AddressBook: string;
-  FileList, AllowIPs: TStringList;
-  SendFilesCount, SentFilesCount: integer;
-  SendPermission: integer;
-  ReceivingFiles: boolean;
-  ReceiveFilesCount, ReceivedFilesCount: integer;
-  LastProgressSent: integer;
+  AllowIPs: TStringList;
+  ListenPort: Integer;
+  ServerEnabled: Boolean;
+  MinimizeToTray: Boolean;
+  UseChecksum: Boolean;
 
-  StopRequest: boolean;
-  ReceivedFileStream: TFileStream; // Обработка ClientRead срабатывает несколько раз
-  ReceivedFileOrFolderName: string;
-  ReceivedFileDate: integer;
-  //ReceivedCRC32File: Cardinal;
-  ReceivedFileSize: int64;
-
+  // Translation
   // Перевод
   IDS_ENTER_IP, IDS_ENTER_NAME, IDS_CONNECT, IDS_ALLOW_CONNECTION, IDS_NOT_ALLOW_RECEIVE_FILES,
   IDS_FAIL_CONNECT, IDS_CONNECTION_LOST, IDS_SENDING_FILES, IDS_SENDING_FILES_ABORTED,
   IDS_RECEIVING_FILES, IDS_RECEIVING_FILES_ABORTED, IDS_SUCCESS_RECEIVED_FILES,
   IDS_SUCCESS_SENT_FILES: string;
 
+  IDS_SCANNING, IDS_WAITING, IDS_BUSY, IDS_DISK_ERROR, IDS_INCOMPLETE,
+  IDS_TRANSFER_ERROR, IDS_PORT_UNAVAILABLE, IDS_MB_PER_SEC,
+  IDS_MINIMIZE_TO_TRAY,
+  IDS_CHECKSUM: string;
+
   IDS_NAME, IDS_IP_ADDRESS, IDS_ADD, IDS_EDIT, IDS_REMOVE, IDS_SELECT, IDS_CANCEL,
   IDS_SELECT_FOLDER, IDS_FOLDER_RECEIVING_FILES, IDS_PORT, IDS_IPS_WITHOUT_ASKING, IDS_OK: string;
 
   IDS_ABOUT_TITLE, IDS_LAST_UPDATE: string;
-
-const
-  PermissionAllow = 1;
-  PermissionDenied = 2;
-  PermissionMissing = 3;
 
 implementation
 
@@ -104,19 +128,131 @@ uses Unit2, Unit3;
 {$R *.dfm}
 {$R DragAndDrop.res}
 
-function GetUserDefaultUILanguage: LANGID; stdcall; external 'kernel32.dll';
+const
+  DefaultPort = 5371;
+  CopyDataFiles = $53465331; // files from a second instance / файлы от второй копии
 
-function GetFileSize(const FileName: string): int64;
+type
+  PWideArgs = ^TWideArgs;
+  TWideArgs = array[0..$FFFF] of PWideChar;
+
 var
-  SearchFile: TSearchRec;
+  MsgTaskbarCreated, MsgShowWindow: UINT;
+
+function GetUserDefaultUILanguage: LANGID; stdcall; external 'kernel32.dll';
+function SplitCommandLineW(CmdLine: PWideChar; var Count: Integer): PWideArgs; stdcall;
+  external 'shell32.dll' name 'CommandLineToArgvW';
+
+// Full path of a file or folder given on the command line
+// Полный путь к файлу или папке из командной строки
+function FullPathW(const Path: WideString): WideString;
+var
+  Buf: array[0..4095] of WideChar;
+  FilePart: PWideChar;
+  S: WideString;
+  Len: DWORD;
 begin
-   FindFirst(FileName, faAnyFile, SearchFile);
-   //Result:=(int64(SearchFile.FindData.nFileSizeHigh) * MAXDWORD) + int64(SearchFile.FindData.nFileSizeLow);
-   Result:=(int64(SearchFile.FindData.nFileSizeHigh) shl 32) or int64(SearchFile.FindData.nFileSizeLow);
-   FindClose(SearchFile);
+  S:=Path;
+  // "D:\" in quotes arrives as D:" / "D:\" в кавычках приходит как D:"
+  if (S <> '') and (S[Length(S)] = '"') then
+    S[Length(S)]:='\';
+  if (Length(S) = 2) and (S[2] = ':') then
+    S:=S + '\';
+  Len:=GetFullPathNameW(PWideChar(S), Length(Buf), Buf, FilePart);
+  if (Len > 0) and (Len < DWORD(Length(Buf))) then
+    SetString(Result, PWideChar(@Buf[0]), Len)
+  else
+    Result:=S;
 end;
 
-function GetLocaleInformation(Flag: integer): string; // If there are multiple languages in the system (with sorting) / Если в системе несколько языков (с сортировкой)
+procedure AddString(var List: TWideStringArray; const S: WideString);
+begin
+  SetLength(List, Length(List) + 1);
+  List[High(List)]:=S;
+end;
+
+// Command line in Unicode (ParamStr would damage such file names)
+// Командная строка в Unicode (ParamStr исказил бы такие имена файлов)
+procedure ReadCommandLine(var DebugMode: Integer; var Address, LangFile: string;
+  var Files: TWideStringArray);
+var
+  Args: PWideArgs;
+  Count, i: Integer;
+  S: WideString;
+  InFiles: Boolean;
+
+  function Next: string;
+  begin
+    Result:='';
+    if i + 1 < Count then begin
+      Inc(i);
+      Result:=Args^[i];
+    end;
+  end;
+
+begin
+  Args:=SplitCommandLineW(GetCommandLineW, Count);
+  if Args = nil then
+    Exit;
+  InFiles:=False;
+  i:=1; // 0 is the program itself / 0 - сама программа
+  while i < Count do begin
+    S:=Args^[i];
+    if S = '-f' then // files and folders to send / файлы и папки для отправки
+      InFiles:=True
+    else if S = '-debug' then begin
+      InFiles:=False;
+      DebugMode:=StrToIntDef(Next, 0);
+    end else if S = '-d' then begin // destination address / адрес получателя
+      InFiles:=False;
+      Address:=Next;
+    end else if S = '-lang' then begin
+      InFiles:=False;
+      LangFile:=Next;
+    end else if InFiles and (S <> '') then
+      AddString(Files, FullPathW(S));
+    Inc(i);
+  end;
+  LocalFree(HLOCAL(Args));
+end;
+
+// Main window of the instance that is already running. It may still be starting
+// Главное окно уже запущенной копии. Возможно, она ещё запускается
+function FindRunningWindow(Own: HWND): HWND;
+var
+  Attempt: Integer;
+begin
+  for Attempt:=1 to 50 do begin
+    Result:=FindWindow('TMain', 'ShareFiles');
+    while (Result <> 0) and (Result = Own) do
+      Result:=FindWindowEx(0, Result, 'TMain', 'ShareFiles');
+    if Result <> 0 then
+      Exit;
+    Sleep(100);
+  end;
+  Result:=0;
+end;
+
+// Hand the files over to the running instance: address and paths, separated by #0
+// Передаёт файлы запущенной копии: адрес и пути, разделённые #0
+procedure PassToRunning(Target, Own: HWND; const Address: string; const Paths: TWideStringArray);
+var
+  Data: TCopyDataStruct;
+  S: WideString;
+  i: Integer;
+begin
+  S:=WideString(Address) + WideChar(0);
+  for i:=0 to High(Paths) do
+    S:=S + Paths[i] + WideChar(0);
+  Data.dwData:=CopyDataFiles;
+  Data.cbData:=Length(S) * SizeOf(WideChar);
+  Data.lpData:=PWideChar(S);
+  SendMessage(Target, WM_COPYDATA, Own, LPARAM(@Data));
+end;
+
+// Language of the user interface (if several languages are installed)
+// Язык интерфейса пользователя (если в системе установлено несколько языков)
+function GetLocaleInformation(Flag: Integer): string;
 var
   pcLCA: array [0..63] of Char;
 begin
@@ -125,733 +261,778 @@ begin
   Result:=pcLCA;
 end;
 
+// Desktop folder, default target for received files
+// Рабочий стол - папка для приёма по умолчанию
 function GetDesktopPath: string;
 var
   Path: array[0..MAX_PATH] of Char;
 begin
   SHGetSpecialFolderPath(0, Path, CSIDL_DESKTOPDIRECTORY, False);
-  Result := StrPas(Path);
+  Result:=StrPas(Path);
 end;
 
+// Parameters, settings, translation, server start
+// Параметры запуска, настройки, перевод, запуск сервера
 procedure TMain.FormCreate(Sender: TObject);
 var
-  Ini: TIniFile; i: integer; DebugMode: integer;
-  AppFilePath, SystemLang, LangFileName, ForceLangFile: string;
+  Ini: TIniFile;
+  i, DebugMode: Integer;
+  Other: HWND;
+  Files: TWideStringArray;
+  Address, AppFilePath, SystemLang, LangFileName, ForceLangFile: string;
+
+  function Tr(const Key, Default: string): string;
+  begin
+    Result:=UTF8ToAnsi(Ini.ReadString('Main', Key, Default));
+  end;
+
 begin
   DebugMode:=-1;
-  for i:=1 to ParamCount do
-    if ParamStr(i) = '-debug' then
-      DebugMode:=StrToIntDef(ParamStr(i + 1), 0)
-    // Адрес передачи по умолчанию
-    else if ParamStr(i) = '-d' then
-      CurAddress:=ParamStr(i + 1)
-    else if ParamStr(i) = '-lang' then
-      ForceLangFile:=ParamStr(i + 1);
+  ReadCommandLine(DebugMode, Address, ForceLangFile, Files);
+  if Address <> '' then // default destination address / адрес получателя по умолчанию
+    CurAddress:=Address;
+  FQueue:=TList.Create; // before the window can be found / до того, как окно можно найти
 
-  // Проверка на повторый запуск
-  if (DebugMode = -1) and (FindWindow('TMain', 'ShareFiles') <> 0) then begin
-    SetForegroundWindow(FindWindow('TMain', 'ShareFiles'));
-    Halt;
+  // Only one instance. A mutex is used because searching for the window alone
+  // could also find our own one, which already exists at this point
+  // Только один экземпляр программы. Используется мьютекс, так как поиск окна
+  // мог бы найти и наше собственное, которое в этот момент уже создано
+  if DebugMode = -1 then begin
+    CreateMutex(nil, False, 'ShareFiles_SingleInstance');
+    if GetLastError = ERROR_ALREADY_EXISTS then begin
+      Other:=FindRunningWindow(Handle);
+      if Other <> 0 then begin
+        if Length(Files) > 0 then
+          PassToRunning(Other, Handle, Address, Files)
+        else begin
+          // The running instance may be hidden in the tray
+          // Запущенная копия может быть свёрнута в трей
+          SendMessage(Other, MsgShowWindow, 0, 0);
+          SetForegroundWindow(Other);
+        end;
+      end;
+      Halt;
+    end;
   end;
-  
+
   Caption:='ShareFiles';
-  if DebugMode <> -1 then
-    if DebugMode = 0 then
-      Caption:=Caption + ' - Server'
-    else
-      Caption:=Caption + ' - Client';
+  if DebugMode = 0 then
+    Caption:=Caption + ' - Server'
+  else if DebugMode <> -1 then
+    Caption:=Caption + ' - Client';
   Application.Title:=Caption;
   AppFilePath:=ExtractFilePath(ParamStr(0));
 
-  // Настройки
+  // Settings / Настройки
   Ini:=TIniFile.Create(AppFilePath + 'Setup.ini');
-  ClientSocket.Port:=Ini.ReadInteger('Main', 'Port', 5371);
-  ServerSocket.Port:=Ini.ReadInteger('Main', 'Port', 5371);
+  ListenPort:=Ini.ReadInteger('Main', 'Port', DefaultPort);
   AddressBook:=Ini.ReadString('Main', 'AddressBook', '');
+  MinimizeToTray:=Ini.ReadBool('Main', 'MinimizeToTray', False);
+  UseChecksum:=Ini.ReadBool('Main', 'Checksum', False);
   AllowIPs:=TStringList.Create;
   AllowIPs.Text:=StringReplace(Ini.ReadString('Main', 'IPsWithoutRequest', ''), ';', #13#10, [rfReplaceAll]);
   SavePath:=Ini.ReadString('Main', 'Path', '');
-  if Trim(SavePath) = '' then SavePath:=GetDesktopPath + '\';
+  if Trim(SavePath) = '' then
+    SavePath:=GetDesktopPath + '\';
   Ini.Free;
 
-  FileList:=TStringList.Create;
-
-  if DebugMode <> 1 then
-    ServerSocket.Active:=true;
-
-  if DebugMode <> -1 then begin
-    FormStyle:=FSStayOnTop;
+  if DebugMode <> -1 then
+  begin
+    FormStyle:=fsStayOnTop;
     Position:=poDesigned;
     Top:=Screen.Height div 2 - Height div 2;
     if DebugMode = 0 then
       Left:=Screen.Width div 2
     else
-      Left:=Screen.Width div 2 - Width;;
+      Left:=Screen.Width div 2 - Width;
   end;
 
-  DragAcceptFiles(Main.Handle, true);
-
-  // Translate / Перевод
+  // Translation / Перевод
   SystemLang:=GetLocaleInformation(LOCALE_SENGLANGUAGE);
-  if Pos('Chinese', SystemLang) > 0  then begin
+  if Pos('Chinese', SystemLang) > 0 then
+  begin
     if Pos('Traditional', SystemLang) > 0 then
       SystemLang:='Chinese (Traditional)'
     else
       SystemLang:='Chinese (Simplified)';
-  end else if Pos('Spanish', SystemLang) > 0 then
+  end
+  else if Pos('Spanish', SystemLang) > 0 then
     SystemLang:='Spanish'
   else if Pos('Portuguese', SystemLang) > 0 then
     SystemLang:='Portuguese';
 
-  if ForceLangFile <> '' then SystemLang:=ForceLangFile;
+  if ForceLangFile <> '' then
+    SystemLang:=ForceLangFile;
   LangFileName:=SystemLang + '.ini';
 
   if not FileExists(AppFilePath + 'Languages\' + LangFileName) then
-    LangFileName:='English.Ini';
+    LangFileName:='English.ini';
   Ini:=TIniFile.Create(AppFilePath + 'Languages\' + LangFileName);
 
-  FileBtn.Caption:=UTF8ToAnsi(Ini.ReadString('Main', 'FILE', 'File'));
-  SettingsBtn.Caption:=UTF8ToAnsi(Ini.ReadString('Main', 'SETTINGS', 'Settings'));
-  ExitBtn.Caption:=UTF8ToAnsi(Ini.ReadString('Main', 'EXIT', 'Exit'));
-  ConsBtn.Caption:=UTF8ToAnsi(Ini.ReadString('Main', 'CONNECTIONS', 'Connections'));
-  ConSelBtn.Caption:=UTF8ToAnsi(Ini.ReadString('Main', 'SELECT', 'Select'));
-  AbortBtn.Caption:=UTF8ToAnsi(Ini.ReadString('Main', 'ABORT', 'Abort'));
-  HelpBtn.Caption:=UTF8ToAnsi(Ini.ReadString('Main', 'HELP', 'Help'));
-  IDS_ABOUT_TITLE:=UTF8ToAnsi(Ini.ReadString('Main', 'ABOUT_TITLE', 'About...'));
+  FileBtn.Caption:=Tr('FILE', 'File');
+  SettingsBtn.Caption:=Tr('SETTINGS', 'Settings');
+  ExitBtn.Caption:=Tr('EXIT', 'Exit');
+  ConsBtn.Caption:=Tr('CONNECTIONS', 'Connections');
+  ConSelBtn.Caption:=Tr('SELECT', 'Select');
+  AbortBtn.Caption:=Tr('ABORT', 'Cancel transfer');
+  HelpBtn.Caption:=Tr('HELP', 'Help');
+  IDS_ABOUT_TITLE:=Tr('ABOUT_TITLE', 'About...');
   AboutBtn.Caption:=IDS_ABOUT_TITLE;
 
-  IDS_CONNECT:=UTF8ToAnsi(Ini.ReadString('Main', 'CONNECT', 'Connect'));
-  IDS_ALLOW_CONNECTION:=UTF8ToAnsi(Ini.ReadString('Main', 'ALLOW_CONNECTION', 'Allow connection'));
-  IDS_NOT_ALLOW_RECEIVE_FILES:=UTF8ToAnsi(Ini.ReadString('Main', 'NOT_ALLOW_RECEIVE_FILES', 'The user did not approve file transfer'));
-  IDS_FAIL_CONNECT:=UTF8ToAnsi(Ini.ReadString('Main', 'FAIL_CONNECT', 'Failed to connect'));
-  IDS_CONNECTION_LOST:=UTF8ToAnsi(Ini.ReadString('Main', 'CONNECTION_LOST', 'Connection lost'));
-  IDS_SENDING_FILES:=UTF8ToAnsi(Ini.ReadString('Main', 'SENDING_FILES', 'Sending files: %d of %d, %d%%'));
-  IDS_SENDING_FILES_ABORTED:=UTF8ToAnsi(Ini.ReadString('Main', 'SENDING_FILES_ABORTED', 'File sending aborted'));
-  IDS_RECEIVING_FILES:=UTF8ToAnsi(Ini.ReadString('Main', 'RECEIVING_FILES', 'Receiving files: %d of %d, current %d%%'));
-  IDS_RECEIVING_FILES_ABORTED:=UTF8ToAnsi(Ini.ReadString('Main', 'RECEIVING_FILES_ABORTED', 'File receiving aborted'));
-  IDS_SUCCESS_RECEIVED_FILES:=UTF8ToAnsi(Ini.ReadString('Main', 'SUCCESS_RECEIVED_FILES', 'All files received successfully'));
-  IDS_SUCCESS_SENT_FILES:=UTF8ToAnsi(Ini.ReadString('Main', 'SUCCESS_SENT_FILES', 'All files sent successfully'));
+  IDS_CONNECT:=Tr('CONNECT', 'Connecting');
+  IDS_ALLOW_CONNECTION:=Tr('ALLOW_CONNECTION', 'Accept files from %s (%s)?');
+  IDS_NOT_ALLOW_RECEIVE_FILES:=Tr('NOT_ALLOW_RECEIVE_FILES', 'The recipient declined the transfer');
+  IDS_FAIL_CONNECT:=Tr('FAIL_CONNECT', 'Could not connect');
+  IDS_CONNECTION_LOST:=Tr('CONNECTION_LOST', 'Connection lost');
+  IDS_SENDING_FILES:=Tr('SENDING_FILES', 'Sending files: %d of %d, %d%%');
+  IDS_SENDING_FILES_ABORTED:=Tr('SENDING_FILES_ABORTED', 'Sending cancelled');
+  IDS_RECEIVING_FILES:=Tr('RECEIVING_FILES', 'Receiving files: %d of %d, file %d%%');
+  IDS_RECEIVING_FILES_ABORTED:=Tr('RECEIVING_FILES_ABORTED', 'Receiving cancelled');
+  IDS_SUCCESS_RECEIVED_FILES:=Tr('SUCCESS_RECEIVED_FILES', 'All files received successfully');
+  IDS_SUCCESS_SENT_FILES:=Tr('SUCCESS_SENT_FILES', 'All files sent successfully');
 
-  IDS_NAME:=UTF8ToAnsi(Ini.ReadString('Main', 'NAME', 'Name'));
-  IDS_IP_ADDRESS:=UTF8ToAnsi(Ini.ReadString('Main', 'IP_ADDRESS', 'IP address'));
-  IDS_ENTER_NAME:=UTF8ToAnsi(Ini.ReadString('Main', 'ENTER_NAME', 'Enter the title:'));
-  IDS_ENTER_IP:=UTF8ToAnsi(Ini.ReadString('Main', 'ENTER_IP', 'Enter IP address:'));
-  IDS_ADD:=UTF8ToAnsi(Ini.ReadString('Main', 'ADD', 'Add'));
-  IDS_EDIT:=UTF8ToAnsi(Ini.ReadString('Main', 'EDIT', 'Edit'));
-  IDS_REMOVE:=UTF8ToAnsi(Ini.ReadString('Main', 'REMOVE', 'Remove'));
-  IDS_SELECT:=UTF8ToAnsi(Ini.ReadString('Main', 'SELECT', 'Select'));
-  IDS_CANCEL:=UTF8ToAnsi(Ini.ReadString('Main', 'CANCEL', 'Cancel'));
+  IDS_SCANNING:=Tr('SCANNING', 'Preparing file list...');
+  IDS_WAITING:=Tr('WAITING', 'Waiting for confirmation...');
+  IDS_BUSY:=Tr('BUSY', 'Another transfer is already in progress');
+  IDS_DISK_ERROR:=Tr('DISK_ERROR', 'Write error on the receiver (disk full?)');
+  IDS_INCOMPLETE:=Tr('INCOMPLETE', 'Completed with errors, not transferred: %d');
+  IDS_TRANSFER_ERROR:=Tr('TRANSFER_ERROR', 'Transfer error');
+  IDS_PORT_UNAVAILABLE:=Tr('PORT_UNAVAILABLE', 'Port %d is not available');
 
-  IDS_SELECT_FOLDER:=UTF8ToAnsi(Ini.ReadString('Main', 'SELECT_FOLDER', 'Select folder'));
-  IDS_FOLDER_RECEIVING_FILES:=UTF8ToAnsi(Ini.ReadString('Main', 'FOLDER_RECEIVING_FILES', 'Folder for receiving files:'));
-  IDS_PORT:=UTF8ToAnsi(Ini.ReadString('Main', 'PORT', 'Port:'));
-  IDS_IPS_WITHOUT_ASKING:=UTF8ToAnsi(Ini.ReadString('Main', 'IPS_WITHOUT_ASKING', 'Receive from the following IPs without asking:'));
-  IDS_OK:=UTF8ToAnsi(Ini.ReadString('Main', 'OK', 'OK'));
+  IDS_MB_PER_SEC:=Tr('MB_PER_SEC', 'MB/s');
 
-  IDS_LAST_UPDATE:=UTF8ToAnsi(Ini.ReadString('Main', 'LAST_UPDATE', 'Last update:'));
+  IDS_MINIMIZE_TO_TRAY:=Tr('MINIMIZE_TO_TRAY', 'Minimize the application to the notification area (tray)');
+  IDS_CHECKSUM:=Tr('CHECKSUM', 'Verify sent files with a checksum (CRC32)');
+
+  IDS_NAME:=Tr('NAME', 'Name');
+  IDS_IP_ADDRESS:=Tr('IP_ADDRESS', 'IP address');
+  IDS_ENTER_NAME:=Tr('ENTER_NAME', 'Enter name:');
+  IDS_ENTER_IP:=Tr('ENTER_IP', 'Enter IP address:');
+  IDS_ADD:=Tr('ADD', 'Add');
+  IDS_EDIT:=Tr('EDIT', 'Edit');
+  IDS_REMOVE:=Tr('REMOVE', 'Remove');
+  IDS_SELECT:=Tr('SELECT', 'Select');
+  IDS_CANCEL:=Tr('CANCEL', 'Cancel');
+
+  IDS_SELECT_FOLDER:=Tr('SELECT_FOLDER', 'Select folder');
+  IDS_FOLDER_RECEIVING_FILES:=Tr('FOLDER_RECEIVING_FILES', 'Folder for received files:');
+  IDS_PORT:=Tr('PORT', 'Port:');
+  IDS_IPS_WITHOUT_ASKING:=Tr('IPS_WITHOUT_ASKING', 'Accept without asking from these IPs:');
+  IDS_OK:=Tr('OK', 'OK');
+
+  IDS_LAST_UPDATE:=Tr('LAST_UPDATE', 'Last updated:');
   Ini.Free;
-end;
 
-procedure TMain.FormClose(Sender: TObject; var Action: TCloseAction);
-begin
-  StopRequest := true;
-  SendPermission := PermissionMissing;
+  FRejects:=TList.Create;
+  FTimer:=TTimer.Create(Self);
+  FTimer.Interval:=100;
+  FTimer.OnTimer:=TimerTick;
 
-  if Assigned(ReceivedFileStream) then
-    FreeAndNil(ReceivedFileStream);
+  ServerEnabled:=DebugMode <> 1;
+  StartListener;
 
-  try
-    if ClientSocket.Active then
-      ClientSocket.Active:=false;
-    if ServerSocket.Active then
-      ServerSocket.Active:=false;
-  except
+  DragAcceptFiles(Handle, True);
+  FBarHint:=THintWindow.Create(Self);
+  FBarHint.Color:=Application.HintColor;
+  CreateTrayMenu;
+  QueueSend(Address, Files); // sent by the timer / отправляется по таймеру
+
+  // Start in the tray (not in debug mode)
+  // Запуск сразу в трее (кроме режима отладки)
+  if MinimizeToTray and (DebugMode = -1) then begin
+    Application.ShowMainForm:=False;
+    ShowWindow(Application.Handle, SW_HIDE);
+    FHidden:=True;
+    UpdateTray(TrayAdd);
   end;
-
-  AllowIPs.Free;
-  FileList.Free;
 end;
 
+// Stop all threads and free resources
+// Останавливает потоки и освобождает ресурсы
+procedure TMain.FormClose(Sender: TObject; var Action: TCloseAction);
+var
+  i: Integer;
+begin
+  FTimer.Enabled:=False;
+  // The threads never wait for the GUI, so it is safe to wait for them here
+  // Потоки никогда не ждут интерфейс, поэтому здесь их безопасно дожидаться
+  if FSend <> nil then
+    FSend.Cancel;
+  if FReceive <> nil then
+    FReceive.Cancel;
+  if FSend <> nil then
+    FSend.WaitFor;
+  if FReceive <> nil then
+    FReceive.WaitFor;
+  FreeAndNil(FSend);
+  FreeAndNil(FReceive);
+  for i:=0 to FRejects.Count - 1 do begin
+    TReceiveThread(FRejects[i]).Cancel;
+    TReceiveThread(FRejects[i]).WaitFor;
+    TReceiveThread(FRejects[i]).Free;
+  end;
+  FreeAndNil(FRejects);
+  ClearQueue;
+  FreeAndNil(FQueue);
+  FreeAndNil(FListener);
+  FreeAndNil(AllowIPs);
+  if FHidden then
+    UpdateTray(TrayDelete);
+end;
+
+// Start or restart the server on ListenPort
+// Запускает или перезапускает сервер на порту ListenPort
+procedure TMain.StartListener;
+begin
+  FreeAndNil(FListener);
+  if not ServerEnabled then
+    Exit;
+  try
+    FListener:=TListenerThread.Create(ListenPort);
+    SetStatus('');
+  except
+    on Exception do
+      SetStatus(Format(IDS_PORT_UNAVAILABLE, [ListenPort]));
+  end;
+end;
+
+procedure TMain.SetStatus(const S: string);
+begin
+  if S = '' then
+    StatusBar.SimpleText:=''
+  else
+    StatusBar.SimpleText:=' ' + S;
+  // The tooltip of the tray icon shows the same as the status bar
+  // Подсказка значка в трее показывает то же, что и строка состояния
+  if FHidden and (FTrayTip <> TrayHint) then
+    UpdateTray(TrayUpdate);
+end;
+
+// Text of the tray tooltip
+// Текст подсказки в трее
+function TMain.TrayHint: string;
+begin
+  Result:=Trim(StatusBar.SimpleText);
+  if Result = '' then
+    Result:=Caption;
+end;
+
+// Add, change or remove the tray icon
+// Добавляет, изменяет или удаляет значок в трее
+procedure TMain.UpdateTray(Action: TTrayAction; const BalloonText: string);
+begin
+  FTrayTip:=TrayHint;
+  Tray(Action, Handle, Application.Icon.Handle, FTrayTip, Caption, BalloonText);
+end;
+
+// Context menu of the tray icon
+// Контекстное меню значка в трее
+procedure TMain.CreateTrayMenu;
+var
+  Item: TMenuItem;
+begin
+  FTrayMenu:=TPopupMenu.Create(Self);
+  Item:=TMenuItem.Create(FTrayMenu);
+  Item.Caption:=IDS_ABOUT_TITLE;
+  Item.OnClick:=AboutBtnClick;
+  FTrayMenu.Items.Add(Item);
+  Item:=TMenuItem.Create(FTrayMenu);
+  Item.Caption:='-';
+  FTrayMenu.Items.Add(Item);
+  Item:=TMenuItem.Create(FTrayMenu);
+  Item.Caption:=ExitBtn.Caption;
+  Item.OnClick:=ExitBtnClick;
+  FTrayMenu.Items.Add(Item);
+end;
+
+// Hide the window and the taskbar button, show the tray icon
+// Скрывает окно и кнопку на панели задач, показывает значок в трее
+procedure TMain.AppHide;
+begin
+  if FHidden then
+    Exit;
+  FHidden:=True;
+  UpdateTray(TrayAdd);
+  Hide;
+  ShowWindow(Application.Handle, SW_HIDE);
+end;
+
+// Bring the window back from the tray
+// Возвращает окно из трея
+procedure TMain.AppShow;
+begin
+  if FHidden then begin
+    FHidden:=False;
+    Application.ShowMainForm:=True;
+    ShowWindow(Application.Handle, SW_SHOW);
+    Show;
+    UpdateTray(TrayDelete);
+  end;
+  SetForegroundWindow(Handle);
+end;
+
+// Mouse actions on the tray icon
+// Действия мышью на значке в трее
+procedure TMain.WMTrayIcon(var Msg: TMessage);
+var
+  P: TPoint;
+begin
+  case Msg.LParam of
+    WM_LBUTTONDBLCLK:
+      AppShow;
+    WM_RBUTTONUP:
+      begin
+        GetCursorPos(P);
+        SetForegroundWindow(Handle); // otherwise the menu would not close / иначе меню не закроется
+        FTrayMenu.Popup(P.X, P.Y);
+        PostMessage(Handle, WM_NULL, 0, 0);
+      end;
+  end;
+end;
+
+// Messages with numbers that are only known at run time
+// Сообщения, номера которых известны только во время работы
+procedure TMain.DefaultHandler(var Message);
+begin
+  if (TMessage(Message).Msg = MsgTaskbarCreated) and FHidden then
+    UpdateTray(TrayAdd) // Explorer was restarted / Проводник перезапущен
+  else if TMessage(Message).Msg = MsgShowWindow then
+    AppShow;
+  inherited;
+end;
+
+// Minimize button
+// Кнопка сворачивания
+procedure TMain.WMSysCommand(var Msg: TWMSysCommand);
+begin
+  if MinimizeToTray and (Msg.CmdType and $FFF0 = SC_MINIMIZE) then
+    AppHide
+  else
+    inherited;
+end;
+
+// The close button only hides the window if the tray option is on
+// Крестик только сворачивает в трей, если эта настройка включена
+procedure TMain.FormCloseQuery(Sender: TObject; var CanClose: Boolean);
+begin
+  CanClose:=FAllowClose or not MinimizeToTray;
+  if not CanClose then
+    AppHide;
+end;
+
+// Windows is shutting down: do not block it
+// Windows завершает работу: не мешаем
+procedure TMain.WMQueryEndSession(var Msg: TWMQueryEndSession);
+begin
+  FAllowClose:=True;
+  inherited;
+end;
+
+procedure TMain.WMEndSession(var Msg: TWMEndSession);
+begin
+  if not Msg.EndSession then
+    FAllowClose:=False; // shutdown was cancelled / завершение отменено
+  inherited;
+end;
+
+// Drag & drop files
 procedure TMain.WMDropFiles(var Msg: TMessage);
 var
-  i, Amount, Size: integer;
-  FileName: PChar;
-  RunOnce: boolean;
+  Drop: HDROP;
+  i, Count, Len: Integer;
+  Paths: TWideStringArray;
 begin
-  RunOnce:=false;
-  // Если передача идёт
-  if ReceivingFiles = false then begin
-  
-    if Trim(CurAddress) = '' then
+  Drop:=HDROP(Msg.WParam);
+  Count:=DragQueryFileW(Drop, $FFFFFFFF, nil, 0);
+  SetLength(Paths, Count);
+  for i:=0 to Count - 1 do begin
+    Len:=DragQueryFileW(Drop, i, nil, 0);
+    SetLength(Paths[i], Len);
+    DragQueryFileW(Drop, i, PWideChar(Paths[i]), Len + 1);
+  end;
+  DragFinish(Drop);
+  if Count > 0 then
+    StartSending(Paths);
+end;
+
+// Start a transfer to the selected computer
+// Начинает передачу на выбранный компьютер
+procedure TMain.StartSending(const Paths: TWideStringArray);
+begin
+  if (FSend = nil) and (FReceive = nil) and (Trim(CurAddress) = '') then
+    ConnectionsForm.ShowModal;
+  if Trim(CurAddress) = '' then
+    Exit;
+  if (FSend <> nil) or (FReceive <> nil) then begin
+    MessageBox(Handle, PChar(IDS_BUSY), PChar(Caption), MB_ICONINFORMATION);
+    Exit;
+  end;
+
+  BeginSend(Trim(CurAddress), Paths);
+end;
+
+procedure TMain.BeginSend(const Address: string; const Paths: TWideStringArray);
+begin
+  ResetSpeed;
+  ProgressBar.Position:=0;
+  ProgressBar.Visible:=True;
+  AbortBtn.Enabled:=True;
+  FSend:=TSendThread.Create(Address, ListenPort, Paths, UseChecksum);
+  FSend.Resume;
+end;
+
+// Remember files passed with -f. Requests for the same computer are combined
+// Запоминает файлы, переданные с -f. Запросы на один компьютер объединяются
+procedure TMain.QueueSend(const Address: string; const Paths: TWideStringArray);
+var
+  Request: TSendRequest;
+  i: Integer;
+begin
+  if Length(Paths) = 0 then
+    Exit;
+  Request:=nil;
+  if FQueue.Count > 0 then
+    Request:=TSendRequest(FQueue[FQueue.Count - 1]);
+  if (Request = nil) or (Request.Address <> Address) then begin
+    Request:=TSendRequest.Create;
+    Request.Address:=Address;
+    FQueue.Add(Request);
+  end;
+  for i:=0 to High(Paths) do
+    AddString(Request.Paths, Paths[i]);
+end;
+
+// Start the next waiting transfer as soon as nothing else is running
+// Запускает следующую ожидающую передачу, когда ничего другого не выполняется
+procedure TMain.ProcessQueue;
+var
+  Request: TSendRequest;
+  Address: string;
+begin
+  if (FQueue.Count = 0) or FQueueBusy or FAsking or (FSend <> nil) or (FReceive <> nil) or
+     ConnectionsForm.Visible or SettingsForm.Visible then
+    Exit;
+  // A short pause, so that the receiver has finished the previous transfer
+  // Короткая пауза, чтобы получатель успел завершить предыдущую передачу
+  if GetTickCount - FQueueTick < 500 then
+    Exit;
+
+  Request:=TSendRequest(FQueue[0]);
+  Address:=Request.Address;
+  if Address = '' then
+    Address:=Trim(CurAddress);
+  if Address = '' then begin
+    FQueueBusy:=True;
+    try
+      AppShow;
       ConnectionsForm.ShowModal;
-
-    if Trim(CurAddress) = '' then
-      Exit;
-
-    StatusBar.SimpleText:=' ' + IDS_CONNECT;
-    ClientSocket.Host:=CurAddress;
-
-    if not ClientSocket.Active then begin
-      ClientSocket.Close;
-      ClientSocket.Open;
-      SendPermission:=0;
-    end;
-
-    StopRequest:=false;
-    FileList.Clear;
-    SendFilesCount:=0;
-    SentFilesCount:=0;
-
-    // Ждем разрешения на передачу файлов
-    while SendPermission <> PermissionAllow do begin
-      if (SendPermission = PermissionDenied) or (SendPermission = PermissionMissing) then begin
-        StopRequest:=true;
-        Break;
-      end;
-      if Application.Terminated then begin
-        StopRequest:= true;
-        Break;
-      end;
-      Sleep(1);
-      Application.ProcessMessages;
-    end;
-
-    case SendPermission of
-      PermissionDenied: StatusBar.SimpleText:=' ' + IDS_NOT_ALLOW_RECEIVE_FILES;
-      PermissionMissing: StatusBar.SimpleText:=' ' + IDS_FAIL_CONNECT;
-    end;
-
-    // В случае отмены или неудачи выходим
-    if StopRequest then begin
-      DragFinish(Msg.WParam);
-      Exit;
-    end;
-
-    ProgressBar.Visible:=true;
-    AbortBtn.Enabled:=true;
-  end;
-
-  // Обработка Drag & Drop
-  inherited;
-  Amount:=DragQueryFile(Msg.WParam, $FFFFFFFF, FileName, 255);
-  for i:=0 to Amount - 1 do begin
-    Size:=DragQueryFile(Msg.WParam, i, nil, 0) + 1;
-    FileName:=StrAlloc(Size);
-    DragQueryFile(Msg.WParam, i, FileName, Size);
-
-    // Узнаем папку передаваемых файлов
-    if RunOnce = false then begin
-      LocalPath:=ExtractFilePath(StrPas(FileName));
-      RunOnce:=true;
-    end;
-
-    if Length(ExtractFilePath(StrPas(FileName))) < Length(LocalPath) then
-      LocalPath:=ExtractFilePath(StrPas(FileName));
-
-    if FileExists(StrPas(Filename)) then
-      AddFile(StrPas(Filename))
-    else if DirectoryExists(StrPas(Filename)) then
-      AddDir(StrPas(Filename));
-
-    StrDispose(Filename);
-  end;
-
-  DragFinish(Msg.WParam);
-
-  // Считаем количество файлов
-  for i:=0 to FileList.Count - 1 do
-    if Copy(FileList.Strings[i], 1, 5) = 'FILE ' then
-      Inc(SendFilesCount);
-
-  // Нельзя передавать во время передачи файла
-  if (ReceivingFiles = false) and (ClientSocket.Active) then begin // ToDo отправлять новое количество, а пока пропуск
-    // Отправляем количество файлов
-    LastSentCommand:='%FILES_COUNT ' + IntToStr(SendFilesCount) + '%';
-    ClientSocket.Socket.SendText(LastSentCommand);
-  end;
-end;
-
-procedure TMain.ClientSocketRead(Sender: TObject;
-  Socket: TCustomWinSocket);
-var
-  RcvText: string;
-begin
-  if Application.Terminated or (csDestroying in ComponentState) then
-    Exit;
-  Application.ProcessMessages;
-
-  if StopRequest then begin
-    Socket.Close;
-    ClientSocket.Active:=false;
-    StatusBar.SimpleText:=' ' + IDS_CONNECTION_LOST;
-    AbortBtn.Enabled:=false;
-    Exit;
-  end;
-
-  RcvText:=Socket.ReceiveText;
-
-  // Последний запрос, в случае неудачной отправки или приема можно запросить повторно
-  if Pos('%LAST_REQUEST%', RcvText) > 0 then
-    Socket.SendText(LastSentCommand);
-
-  if Pos('%SUCCESS_FILE%', RcvText) > 0 then begin
-    Send;
-    Inc(SentFilesCount);
-  end;
-
-  if Pos('%FILE_CORRUPTED%', RcvText) > 0 then // Пробуем снова
-    ClientSocket.Socket.SendText(LastSentCommand);
-
-  if Pos('%SUCCESS_DIR%', RcvText) > 0 then
-    Send;
-
-  if Pos('%FILES_COUNT_OK%', RcvText) > 0 then
-    Send;
-
-  if Pos('%FILES_ALLOW_OK%', RcvText) > 0 then
-    SendPermission:=PermissionAllow;
-
-  // Команда на отправку файла
-  if Pos('%SEND%', RcvText) > 0 then begin
-    ProgressBar.Position:=0;
-    ProgressBar.Visible:=true;
-    StatusBar.SimpleText:=Format(' ' + IDS_SENDING_FILES, [SentFilesCount, SendFilesCount, ProgressBar.Position]);
-
-    try
-      ClientSocket.Socket.SendStream(TFileStream.Create(CurSendFile, fmOpenRead or fmShareDenyWrite));
-      //SendFileInChunks(CurSendFile);
-    except
-      StatusBar.SimpleText:=' ' + IDS_FAIL_CONNECT;
-      StopRequest:=true;
-    end;
-
-    // ToDo: Нужно очищать потом V (но нужно как-то иначе нужно, поскольку переиспользуется)
-
-    {try
-      FileStream :=TFileStream.Create(LastSendFile, fmOpenRead or fmShareDenyWrite);
-      ClientSocket.Socket.SendStream(FileStream);
     finally
-      FileStream.Free;
-    end;}
-
+      FQueueBusy:=False;
+    end;
+    Address:=Trim(CurAddress);
+    if (FSend <> nil) or (FReceive <> nil) then
+      Exit; // try again later / повторим позже
   end;
 
-  if (Length(RcvText) > 0) and (RcvText[1] = '%') and (RcvText[Length(RcvText)] = '%') and (Copy(RcvText, 1, 14) = '%PROGRESS_BAR ') then begin
-    Delete(RcvText, 1, 14);
-    RcvText:=Copy(RcvText, 1, Pos('%', RcvText) - 1);
-    ProgressBar.Position:=StrToIntDef(RcvText, 0);
-    if SentFilesCount < SendFilesCount then // не перезаписываем статус успеха
-      StatusBar.SimpleText:=Format(' ' + IDS_SENDING_FILES, [SentFilesCount, SendFilesCount, ProgressBar.Position]);
+  FQueue.Delete(0);
+  if Address <> '' then
+    BeginSend(Address, Request.Paths);
+  Request.Free;
+end;
+
+procedure TMain.ClearQueue;
+var
+  i: Integer;
+begin
+  for i:=0 to FQueue.Count - 1 do
+    TSendRequest(FQueue[i]).Free;
+  FQueue.Clear;
+end;
+
+// Files from a second instance. Only stored here: the sender is waiting
+// Файлы от второй копии. Здесь только сохраняются: отправитель ждёт ответа
+procedure TMain.WMCopyData(var Msg: TMessage);
+var
+  Data: PCopyDataStruct;
+  S, Part: WideString;
+  Address: string;
+  Paths: TWideStringArray;
+  i, Start: Integer;
+  First: Boolean;
+begin
+  Data:=PCopyDataStruct(Msg.LParam);
+  if Data^.dwData <> CopyDataFiles then begin
+    inherited;
+    Exit;
+  end;
+  SetString(S, PWideChar(Data^.lpData), Data^.cbData div SizeOf(WideChar));
+  Start:=1;
+  First:=True;
+  for i:=1 to Length(S) do
+    if S[i] = #0 then begin
+      Part:=Copy(S, Start, i - Start);
+      Start:=i + 1;
+      if First then
+        Address:=Part
+      else
+        AddString(Paths, Part);
+      First:=False;
+    end;
+  if Address <> '' then
+    CurAddress:=Address;
+  QueueSend(Address, Paths);
+  Msg.Result:=1;
+end;
+
+// Take over new connections from the listener
+// Забирает новые соединения у слушающего потока
+procedure TMain.AcceptConnections;
+var
+  Socket: TSocket;
+  IP: string;
+  Thread: TReceiveThread;
+  i: Integer;
+  Ask: Boolean;
+begin
+  if FListener = nil then
+    Exit;
+  while FListener.TakeConnection(Socket, IP) do begin
+    Ask:=True;
+    for i:=0 to AllowIPs.Count - 1 do
+      if Trim(AllowIPs[i]) = IP then // exact match only / только точное совпадение
+        Ask:=False;
+
+    Thread:=TReceiveThread.Create(Socket, IP, SavePath, Ask, FReceive <> nil);
+    if FReceive = nil then begin
+      FReceive:=Thread;
+      if FSend = nil then begin
+        ResetSpeed;
+        ProgressBar.Position:=0;
+      end;
+    end else
+      FRejects.Add(Thread);
+    Thread.Resume;
   end;
 end;
 
-procedure TMain.ClientSocketError(Sender: TObject;
-  Socket: TCustomWinSocket; ErrorEvent: TErrorEvent;
-  var ErrorCode: Integer);
+// Ask the user whether to accept the files
+// Спрашивает пользователя, принимать ли файлы
+procedure TMain.AskPermission;
+var
+  Answer: Integer;
+  S: string;
 begin
-  if Application.Terminated or (csDestroying in ComponentState) then begin
-    case ErrorCode of
-      10061: StatusBar.SimpleText:=' ' + IDS_FAIL_CONNECT;
-    else
-      StatusBar.SimpleText:=' ' + IDS_CONNECTION_LOST;
-    end;
-    ErrorCode:=0;
-    Exit;
-  end;
+  FAsking:=True; // the timer keeps running while the message box is open / таймер работает, пока открыт диалог
   try
-    StopRequest:=true;
-    SendPermission:=PermissionMissing;
-    case ErrorCode of
-      10061: StatusBar.SimpleText:=' ' + IDS_FAIL_CONNECT;
-    else
-      StatusBar.SimpleText:=' ' + IDS_CONNECTION_LOST;
-    end;
-    ErrorCode:=0;
-    SentReset;
-    if ClientSocket.Active then
-      ClientSocket.Close;
-  except
-    StatusBar.SimpleText:=' ' + IDS_CONNECTION_LOST;
+    S:=Format(IDS_ALLOW_CONNECTION, [FReceive.HostName, FReceive.IP]);
+    Answer:=MessageBox(Handle, PChar(S), PChar(Caption),
+      MB_YESNO or MB_ICONQUESTION or MB_TOPMOST or MB_SETFOREGROUND);
+    if FReceive <> nil then
+      FReceive.Answer(Answer = IDYES);
+  finally
+    FAsking:=False;
   end;
 end;
 
-procedure TMain.ClientSocketDisconnect(Sender: TObject;
-  Socket: TCustomWinSocket);
+// Reset the speed measurement
+// Сбрасывает замер скорости
+procedure TMain.ResetSpeed;
 begin
-  if Application.Terminated or (csDestroying in ComponentState) then
-    Exit;
-  StopRequest:=true;
-  SentReset;
-  if ClientSocket.Active then
-    ClientSocket.Close;
+  FSpeedTick:=GetTickCount;
+  FSpeedBytes:=0;
+  FSpeed:=0;
 end;
 
-procedure TMain.ServerSocketClientConnect(Sender: TObject;
-  Socket: TCustomWinSocket);
-begin
-  if Application.Terminated or (csDestroying in ComponentState) then
-    Exit;
-  // Разрешаем только одно подключение
-  if ServerSocket.Socket.ActiveConnections = 1 then begin
-
-    // Инициализация приёма файлов
-    ReceivedFileStream:=nil; // В случае прошлой ошибки с приёмом
-    StopRequest:=false;
-    ReceivingFiles:=false;
-    ReceivedFilesCount:=0;
-
-    // Проверяем есть ли в списке "Allow.txt" адрес, чтобы не запрашивать подверждение
-    if (AllowIPs.Count > 0) and (Pos(Socket.RemoteAddress, AllowIPs.Text) > 0) then
-      ServerSocket.Socket.Connections[0].SendText('%FILES_ALLOW_OK%')
-    else
-      case MessageBox(Handle,  PChar(Format(IDS_ALLOW_CONNECTION, [Socket.RemoteHost, Socket.RemoteAddress])), PChar(Caption), MB_YESNOCANCEL or MB_ICONQUESTION or MB_TOPMOST) of
-        6: ServerSocket.Socket.Connections[0].SendText('%FILES_ALLOW_OK%');
-        7: ServerSocket.Socket.Connections[0].Close;
-        2: ServerSocket.Socket.Connections[0].Close;
-      end;
-  end else
-    ServerSocket.Socket.Connections[0].Close;
-end;
-
-// Количество символов в строке
-function CountCharStr(Symb: Char; Str: string): integer;
+// Progress bar and status text of a running transfer
+// Полоса прогресса и текст текущей передачи
+procedure TMain.ShowProgress(const Status: TTransferStatus; Sending: Boolean);
 var
-  i: integer;
+  Percent, FilePercent: Integer;
+  Elapsed: Cardinal;
+  S: string;
 begin
-  Result:=0;
-  for i:=1 to Length(Str) do
-    if Str[i] = Symb then
-      Result:=Result + 1;
-end;
+  case Status.Phase of
+    tpScanning: SetStatus(IDS_SCANNING);
+    tpConnecting: SetStatus(IDS_CONNECT + '...');
+    tpWaitingAccept, tpAsking: SetStatus(IDS_WAITING);
+    tpTransferring, tpFinishing:
+      begin
+        Percent:=0;
+        if Status.BytesTotal > 0 then
+          Percent:=(Status.BytesDone * 100) div Status.BytesTotal
+        else if Status.FilesTotal > 0 then
+          Percent:=(Status.FilesDone * 100) div Status.FilesTotal;
+        if Percent > 100 then
+          Percent:=100;
+        ProgressBar.Visible:=True;
+        ProgressBar.Position:=Percent;
 
-procedure TMain.ServerSocketClientRead(Sender: TObject;
-  Socket: TCustomWinSocket);
-var
-  LengthFile: integer;
-  BufferFile: Pointer;
-  RcvText: string;
-begin
-  if Application.Terminated or (csDestroying in ComponentState) then
-    Exit;
-  // В случае отмены или неудачи выходим
-  if StopRequest then begin
-
-    ReceivingFiles:=false;
-    if Assigned(ReceivedFileStream) then
-      FreeAndNil(ReceivedFileStream);
-      
-    if CurReceivingFile <> '' then // Удаляем последний файл, если он нецел
-      DeleteFile(SavePath + CurReceivingFile);
-    StatusBar.SimpleText:=' ' + IDS_RECEIVING_FILES_ABORTED;
-    ReceivedReset;
-    ServerSocket.Socket.Connections[0].Close;;
-    Exit;
-  end;
-
-  // Получение файла
-  if ReceivingFiles then begin
-    StatusBar.SimpleText:=Format(' ' + IDS_RECEIVING_FILES, [ReceivedFilesCount, ReceiveFilesCount, ProgressBar.Position]);
-    LengthFile:=Socket.ReceiveLength;
-    GetMem(BufferFile, LengthFile);
-    try
-      Socket.ReceiveBuf(BufferFile^, LengthFile);
-      ReceivedFileStream.Write(BufferFile^, LengthFile);
-      ProgressBar.Position:=(ReceivedFileStream.Size * 100) div ReceivedFileSize;
-      //Socket.SendText('%PROGRESS_BAR ' + IntToStr(ProgressBar.Position) + '%');
-
-      if (ProgressBar.Position <> LastProgressSent) or (ProgressBar.Position = 0) then begin
-        Socket.SendText('%PROGRESS_BAR ' + IntToStr(ProgressBar.Position) + '%');
-        LastProgressSent:=ProgressBar.Position;
-        StatusBar.SimpleText:=Format(' ' + IDS_RECEIVING_FILES, [ReceivedFilesCount, ReceiveFilesCount, ProgressBar.Position]);
-      end;
-
-      if ReceivedFileStream.Size = ReceivedFileSize then begin // Завершаем если размер соответствует размеру оригигала
-        ReceivingFiles:=false;
-        ReceivedFileStream.Free;
-        ReceivedFileStream:=nil;
-
-        Application.ProcessMessages;
-        Sleep(20); // Даём время перед отправкой подтверждения
-
-        if ( FileSetDate(SavePath + ReceivedFileOrFolderName, ReceivedFileDate ) = 0)  and
-               ( GetFileSize( SavePath + ReceivedFileOrFolderName ) = ReceivedFileSize ) then begin
-                CurReceivingFile:=''; // Очищаем, поскольку файл успешно передан
-                Socket.SendText('%SUCCESS_FILE%');
-                Inc(ReceivedFilesCount);
-                AbortBtn.Enabled:=false;
-         end else begin
-            DeleteFile(SavePath + ReceivedFileOrFolderName);
-            Socket.SendText('%FILE_CORRUPTED%');
-            AbortBtn.Enabled:=false;
-         end;
-
-        if (ReceiveFilesCount = ReceivedFilesCount) then begin
-          StatusBar.SimpleText:=' ' + IDS_SUCCESS_RECEIVED_FILES;
-          ReceivedFilesCount:=0;
-          ReceivedReset;
+        Elapsed:=GetTickCount - FSpeedTick;
+        if Elapsed >= 1000 then begin
+          FSpeed:=(Status.BytesDone - FSpeedBytes) * 1000.0 / Elapsed;
+          FSpeedBytes:=Status.BytesDone;
+          FSpeedTick:=GetTickCount;
         end;
+
+        if Sending then
+          S:=Format(IDS_SENDING_FILES, [Status.FilesDone, Status.FilesTotal, Percent])
+        else begin
+          FilePercent:=100;
+          if Status.FileSize > 0 then
+            FilePercent:=(Status.FileDone * 100) div Status.FileSize;
+          S:=Format(IDS_RECEIVING_FILES, [Status.FilesDone, Status.FilesTotal, FilePercent]);
+        end;
+        if FSpeed > 0 then
+          S:=S + Format('  %.1f %s', [FSpeed / (1024 * 1024), IDS_MB_PER_SEC]);
+        SetStatus(S);
       end;
-    finally
-      FreeMem(BufferFile);
-    end;
-
-  end else begin
-
-    // Приём команд
-    RcvText:=Socket.ReceiveText;
-
-    if (Length(RcvText) > 0) and (RcvText[1] = '%') and (RcvText[Length(RcvText)] = '%') and (CountCharStr('%', RcvText) = 2) then begin
-
-      // Создание папки
-      if Copy(RcvText, 1, 5) = '%DIR ' then begin
-        Delete(RcvText, 1, 5);
-        ReceivedFileOrFolderName:=Copy(RcvText, 1, Pos('%', RcvText) - 1);
-        if not (DirectoryExists(SavePath + ReceivedFileOrFolderName)) then
-          CreateDir(SavePath + ReceivedFileOrFolderName);
-        Socket.SendText('%SUCCESS_DIR%');
-      end;
-
-      // Создание файла
-      if Copy(RcvText, 1, 6) = '%FILE ' then begin
-      
-          Delete(RcvText, 1, 6);
-          ReceivedFileOrFolderName:=Copy(RcvText, 1, Pos(#9, RcvText) - 1);
-          CurReceivingFile:=ReceivedFileOrFolderName;
-
-          Delete(RcvText, 1, Pos(#9, RcvText));
-          ReceivedFileSize:=StrToInt64((Copy(RcvText, 1, Pos(#9, RcvText) - 1)));
-
-          //Delete(RcvText, 1, Pos(#9, RcvText));
-          //ReceivedCRC32File:=StrToInt64((Copy(RcvText, 1, Pos(#9, RcvText) - 1))); // Cardinal
-
-          Delete(RcvText, 1, Pos(#9, RcvText));
-          ReceivedFileDate:=StrToInt((Copy(RcvText, 1, Pos('%', RcvText) - 1)));
-
-          ReceivedFileStream:=TFileStream.Create(SavePath + ReceivedFileOrFolderName, fmCreate or fmShareDenyWrite);
-
-          LastProgressSent:=0;
-          ProgressBar.Position:=0;
-
-          if ReceivedFileSize <> 0 then begin
-            ReceivingFiles:=true;
-            AbortBtn.Enabled:=true;
-            Application.ProcessMessages;
-            Sleep(10); // Даём время на обработку предыдущих данных
-            Socket.SendText('%SEND%');
-
-          end else begin // Пустые файлы
-            ReceivingFiles:=false;
-            ReceivedFileStream.Free;
-            ReceivedFileStream:=nil;
-
-            //Socket.SendText('%SUCCESS_FILE%');
-            //Inc(ReceivedFilesCount);
-
-            if ( FileSetDate(SavePath + ReceivedFileOrFolderName, ReceivedFileDate ) = 0)  and
-               ( GetFileSize( SavePath + ReceivedFileOrFolderName ) = ReceivedFileSize ) then begin
-                CurReceivingFile:=''; // Очищаем, поскольку файл успешно передан
-                Socket.SendText('%SUCCESS_FILE%');
-                Inc(ReceivedFilesCount);
-                AbortBtn.Enabled:=false;
-            end else begin
-              DeleteFile(SavePath + ReceivedFileOrFolderName);
-              Socket.SendText('%FILE_CORRUPTED%');
-              AbortBtn.Enabled:=false;
-            end;
-
-            if (ReceiveFilesCount = ReceivedFilesCount) then begin
-              StatusBar.SimpleText:=' ' + IDS_SUCCESS_RECEIVED_FILES;
-              ReceivedFilesCount:=0;
-              ReceivedReset;
-            end;
-          end;
-
-          // Разрешение на передачу файла
-          //Socket.SendText('%SEND%');
-      end;
-
-      // Количество файлов для передачи
-      if Copy(RcvText, 1, 13) = '%FILES_COUNT ' then begin
-        Delete(RcvText, 1, 13);
-        ReceiveFilesCount:=StrToInt(Copy(RcvText, 1, Pos('%', RcvText) - 1));
-        Socket.SendText('%FILES_COUNT_OK%');
-        ProgressBar.Visible:=true;
-      end;
-
-    end else if Length(RcvText) > 0 then
-      Socket.SendText('%LAST_REQUEST%'); // В случае неудачи запрашиваем последний запрос повторно
-
   end;
 end;
 
-// Добавление папок в список, рекурсивно
-procedure TMain.AddDir(FolderPath: string);
+// Tooltip with the progress (0-100%) while the mouse is over the progress bar.
+// A window of its own, so that the value is updated while it is shown
+// Подсказка с прогрессом (0-100%), пока мышь над полосой прогресса.
+// Собственное окно, чтобы значение обновлялось, пока подсказка видна
+procedure TMain.UpdateBarHint;
 var
-  SR: TSearchRec; FolderPathNew: string;
+  P: TPoint;
+  R: TRect;
+  S: string;
 begin
-  // Отправляем название новой папки, без полного адреса
-  FolderPathNew:=FolderPath;
-  Delete(FolderPathNew, 1, Length(LocalPath));
-  FileList.Add('DIR ' + FolderPathNew);
-
-  if FolderPath[Length(FolderPath)] <> '\' then
-    FolderPath:=FolderPath + '\';
-
-  if FindFirst(FolderPath + '*.*', faAnyFile, SR) = 0 then begin
-    repeat
-      if (SR.Attr <> faDirectory) then
-        AddFile(FolderPath + SR.Name); //Ищем файлы
-
-      if (SR.Attr = faDirectory) and (SR.Name <> '.') and (SR.Name <> '..') then
-        AddDir(FolderPath + SR.Name); //Ищем папки
-
-    until FindNext(SR) <> 0;
-    FindClose(SR);
+  GetCursorPos(P);
+  if ProgressBar.Visible and IsWindowVisible(ProgressBar.Handle) and
+     (WindowFromPoint(P) = ProgressBar.Handle) then
+  begin
+    S:=IntToStr(ProgressBar.Position) + '%';
+    if S <> FBarHintText then begin
+      FBarHintText:=S;
+      R:=FBarHint.CalcHintRect(200, S, nil);
+      OffsetRect(R, P.X, P.Y - R.Bottom - 4); // above the mouse pointer / над указателем мыши
+      FBarHint.ActivateHint(R, S);
+    end;
+  end else if FBarHintText <> '' then begin
+    FBarHintText:='';
+    FBarHint.ReleaseHandle;
   end;
 end;
 
-// Добавление файлов в список
-procedure TMain.AddFile(FilePath: string);
+// Final message of a transfer
+// Итоговое сообщение передачи
+procedure TMain.ShowResult(const Status: TTransferStatus; Sending: Boolean);
 begin
-  Delete(FilePath, 1, Length(LocalPath));
-  FileList.Add('FILE ' + FilePath);
-end;
-
-// Отправка файлов и папок поочередно
-procedure TMain.Send;
-var
-  SentFileName: string;
-begin
-  // В случае отмены или неудачи выходим
-  if StopRequest then begin
-    StatusBar.SimpleText:=' ' + IDS_SENDING_FILES_ABORTED;
-    Exit;
-  end;
-
-  if ClientSocket.Active = false then begin
-    StatusBar.SimpleText:=' ' + IDS_FAIL_CONNECT;
-    Exit;
-  end;
-
-  // Список файлов и папок на отправку
-  if FileList.Count > 0 then begin
-
-    if Copy(FileList.Strings[0], 1, 5) = 'FILE ' then begin
-      ProgressBar.Position:=0;
-
-      SentFileName:=Copy(FileList.Strings[0], 6, Length(FileList.Strings[0]));
-      CurSendFile:=LocalPath + SentFileName;
-
-      LastSentCommand:='%FILE ' + SentFileName + #9 +
-                              IntToStr(GetFileSize(LocalPath + SentFileName)) + #9 + // Размер файла
-                              IntToStr(FileAge(LocalPath + SentFileName)) + '%'; // Дата изменения
-
-      ClientSocket.Socket.SendText(LastSentCommand);
-    end;
-
-    if Copy(FileList.Strings[0], 1, 4) = 'DIR ' then begin
-      ProgressBar.Position:=0;
-      LastSentCommand:='%DIR ' + Copy(FileList.Strings[0], 5, Length(FileList.Strings[0])) + '%';
-      ClientSocket.Socket.SendText(LastSentCommand);
-    end;
-
-    FileList.Delete(0); // Удаление после отправки
-  end;
-  
-  // Все файлы переданы
-  if FileList.Count = 0 then begin
-    ProgressBar.Visible:=false;
-    StatusBar.SimpleText:=' ' + IDS_SUCCESS_SENT_FILES;
-    AbortBtn.Enabled:=false;
-    FileList.Clear;
-  end;
-end;
-
-procedure TMain.ServerSocketClientError(Sender: TObject;
-  Socket: TCustomWinSocket; ErrorEvent: TErrorEvent;
-  var ErrorCode: Integer);
-begin
-  if Application.Terminated or (csDestroying in ComponentState) then begin
-    case ErrorCode of
-      10061: StatusBar.SimpleText:=' ' + IDS_FAIL_CONNECT;
-    else
-      StatusBar.SimpleText:=' ' + IDS_CONNECTION_LOST;
-    end;
-    ErrorCode:=0;
-    Exit;
-  end;
-  StopRequest:=true;
-  SendPermission:=PermissionMissing;
-  case ErrorCode of
-    10061: StatusBar.SimpleText:=' ' + IDS_FAIL_CONNECT;
+  case Status.Outcome of
+    toSuccess:
+      if Sending then
+        SetStatus(IDS_SUCCESS_SENT_FILES)
+      else
+        SetStatus(IDS_SUCCESS_RECEIVED_FILES);
+    toWithErrors: SetStatus(Format(IDS_INCOMPLETE, [Status.FilesFailed]));
+    toRejected: SetStatus(IDS_NOT_ALLOW_RECEIVE_FILES);
+    toBusy: SetStatus(IDS_BUSY);
+    toConnectFailed: SetStatus(IDS_FAIL_CONNECT);
+    toConnectionLost: SetStatus(IDS_CONNECTION_LOST);
+    toCancelled:
+      if Sending then
+        SetStatus(IDS_SENDING_FILES_ABORTED)
+      else
+        SetStatus(IDS_RECEIVING_FILES_ABORTED);
+    toDiskError: SetStatus(IDS_DISK_ERROR);
   else
-    StatusBar.SimpleText:=' ' + IDS_CONNECTION_LOST;
+    SetStatus(IDS_TRANSFER_ERROR + ': ' + Status.ErrorText);
   end;
-  ErrorCode:=0;
-  ReceivedReset;
 
-  if Assigned(ReceivedFileStream) then // Очищаем незавершённый приём
-    FreeAndNil(ReceivedFileStream);
+  // Balloon hint after receiving files while in the tray
+  // Всплывающее сообщение после приёма файлов, когда программа в трее
+  if FHidden and not Sending and (Status.Outcome in [toSuccess, toWithErrors]) then
+    UpdateTray(TrayUpdate, Trim(StatusBar.SimpleText));
+end;
 
-  if (CurReceivingFile <> '') and (FileExists(SavePath + CurReceivingFile)) and
-     (GetFileSize(SavePath + CurReceivingFile) <> ReceivedFileSize) then
-    DeleteFile(SavePath + CurReceivingFile);
+// Polls the threads every 100 ms
+// Опрашивает потоки каждые 100 мс
+procedure TMain.TimerTick(Sender: TObject);
+var
+  i: Integer;
+  Status: TTransferStatus;
+begin
+  AcceptConnections;
+
+  for i:=FRejects.Count - 1 downto 0 do
+    if TReceiveThread(FRejects[i]).Done then begin
+      TReceiveThread(FRejects[i]).Free;
+      FRejects.Delete(i);
+    end;
+
+  if FReceive <> nil then begin
+    if FReceive.Done then begin
+      if not FAsking then begin // the dialog still refers to the thread / диалог ещё использует этот поток
+        ShowResult(FReceive.GetStatus, False);
+        FreeAndNil(FReceive);
+        FQueueTick:=GetTickCount;
+      end;
+    end else begin
+      Status:=FReceive.GetStatus;
+      if FSend = nil then begin
+        AbortBtn.Enabled:=True;
+        ShowProgress(Status, False);
+      end;
+      if (Status.Phase = tpAsking) and not FAsking then begin
+        AskPermission;
+        Exit;
+      end;
+    end;
+  end;
+
+  if FSend <> nil then begin
+    if FSend.Done then begin
+      ShowResult(FSend.GetStatus, True);
+      FreeAndNil(FSend);
+      FQueueTick:=GetTickCount;
+    end else
+      ShowProgress(FSend.GetStatus, True);
+  end;
+
+  if (FSend = nil) and (FReceive = nil) and AbortBtn.Enabled then begin
+    AbortBtn.Enabled:=False;
+    ProgressBar.Visible:=False;
+    ProgressBar.Position:=0;
+  end;
+
+  ProcessQueue;
+  UpdateBarHint; // after the progress was updated / после обновления прогресса
+end;
+
+// Cancel the running transfers / Прервать передачу
+procedure TMain.AbortBtnClick(Sender: TObject);
+begin
+  ClearQueue;
+  if FSend <> nil then
+    FSend.Cancel;
+  if FReceive <> nil then
+    FReceive.Cancel;
 end;
 
 procedure TMain.AboutBtnClick(Sender: TObject);
 begin
-  Application.MessageBox(PChar(Caption + ' 1.2' + #13#10 +
-  IDS_LAST_UPDATE + ': 30.05.26' + #13#10 +
-  'https://r57zone.github.io' + #13#10 +
-  'r57zone@gmail.com'), PChar(IDS_ABOUT_TITLE), MB_ICONINFORMATION);
+  if FAboutOpen then // chosen again in the tray menu / повторный выбор в меню трея
+    Exit;
+  FAboutOpen:=True;
+  try
+    Application.MessageBox(PChar(Caption + ' 2.0' + #13#10 +
+    IDS_LAST_UPDATE + ' 23.12.26' + #13#10 +
+    'https://r57zone.github.io' + #13#10 +
+    'r57zone@gmail.com'), PChar(IDS_ABOUT_TITLE), MB_ICONINFORMATION or MB_SETFOREGROUND);
+  finally
+    FAboutOpen:=False;
+  end;
 end;
 
 procedure TMain.ExitBtnClick(Sender: TObject);
 begin
+  FAllowClose:=True;
   Close;
 end;
 
-procedure TMain.ServerSocketClientDisconnect(Sender: TObject;
-  Socket: TCustomWinSocket);
-begin
-  if Application.Terminated or (csDestroying in ComponentState) then
-    Exit;
-  ReceivedReset;
-
-  if Assigned(ReceivedFileStream) then // Очищаем незавершённый приём
-    FreeAndNil(ReceivedFileStream);
-
-  if (CurReceivingFile <> '') and ( FileExists(SavePath + CurReceivingFile) )  and
-     ( GetFileSize( SavePath + CurReceivingFile) <> ReceivedFileSize ) then
-    DeleteFile(SavePath + CurReceivingFile);
-end;
-
-procedure TMain.FormCloseQuery(Sender: TObject; var CanClose: Boolean);
-begin
-  StopRequest:=true;
-  SendPermission:=PermissionMissing;
-end;
-
-procedure TMain.ClientSocketConnect(Sender: TObject;
-  Socket: TCustomWinSocket);
-begin
-  AbortBtn.Enabled:=true;
-end;
-
-procedure TMain.ReceivedReset;
-begin
-  ProgressBar.Position:=0;
-  ProgressBar.Visible:=false;
-  AbortBtn.Enabled:=false;
-end;
-
-procedure TMain.SentReset;
-begin
-  ProgressBar.Position:=0;
-  ProgressBar.Visible:=false;
-  AbortBtn.Enabled:=false;
-end;
-
+// Choose the target computer / Выбор компьютера
 procedure TMain.ConSelBtnClick(Sender: TObject);
 begin
   ConnectionsForm.ShowModal;
@@ -862,31 +1043,8 @@ begin
   SettingsForm.ShowModal;
 end;
 
-procedure TMain.N5Click(Sender: TObject);
-begin
-  StopRequest:=true;
-  AbortBtn.Enabled:=false;
-end;
-
-{procedure TMain.SendFileInChunks(const FilePath: string);
-const
-  ChunkSize = 32768; // 32 KB
-var
-  FileStream: TFileStream;
-  Buffer: array[0..32767] of Byte;
-  BytesRead: Integer;
-begin
-  FileStream:=TFileStream.Create(FilePath, fmOpenRead or fmShareDenyWrite);
-  try
-    while FileStream.Position < FileStream.Size do begin
-      if StopRequest then Break;
-      BytesRead:=FileStream.Read(Buffer, ChunkSize);
-      ClientSocket.Socket.SendBuf(Buffer, BytesRead);
-      Application.ProcessMessages; // даём UI обновиться
-    end;
-  finally
-    FileStream.Free;
-  end;
-end;}
+initialization
+  MsgTaskbarCreated:=RegisterWindowMessage('TaskbarCreated');
+  MsgShowWindow:=RegisterWindowMessage('ShareFiles_ShowWindow');
 
 end.

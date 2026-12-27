@@ -6,6 +6,8 @@ uses
   Windows, Messages, SysUtils, Variants, Classes, Graphics, Controls, Forms,
   Dialogs, ComCtrls, StdCtrls, Menus, IniFiles;
 
+// Address book: list of computers
+// Адресная книга: список компьютеров
 type
   TConnectionsForm = class(TForm)
     ListView: TListView;
@@ -53,6 +55,8 @@ begin
   Close;
 end;
 
+// Use the selected computer as the target
+// Выбранный компьютер становится получателем
 procedure TConnectionsForm.SelectBtnClick(Sender: TObject);
 begin
   if ListView.ItemIndex = -1 then Exit;
@@ -60,6 +64,8 @@ begin
   Close;
 end;
 
+// Add a computer to the address book
+// Добавить компьютер в адресную книгу
 procedure TConnectionsForm.AddBtnClick(Sender: TObject);
 var
   IPAddress, PCName: string;
@@ -73,6 +79,8 @@ begin
   end;
 end;
 
+// Edit the selected entry
+// Изменить выбранную запись
 procedure TConnectionsForm.EditBtnClick(Sender: TObject);
 var
   IPAddress, PCName: string;
@@ -90,6 +98,8 @@ begin
   SaveAddressBook;
 end;
 
+// Translate the form and load the address book
+// Перевод формы и загрузка адресной книги
 procedure TConnectionsForm.FormCreate(Sender: TObject);
 var
   TempAddressBook: TStringList; i: integer;
@@ -112,6 +122,8 @@ begin
   TempAddressBook.Free;
 end;
 
+// Save the address book to Setup.ini
+// Сохраняет адресную книгу в Setup.ini
 procedure TConnectionsForm.SaveAddressBook;
 var
   TempAddressBook: string; i: integer; Ini: TIniFile;

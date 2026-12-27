@@ -3,7 +3,7 @@ object ConnectionsForm: TConnectionsForm
   Top = 122
   BorderIcons = [biSystemMenu, biMinimize]
   BorderStyle = bsSingle
-  Caption = #1055#1086#1076#1082#1083#1102#1095#1077#1085#1080#1103
+  Caption = 'Connections'
   ClientHeight = 178
   ClientWidth = 248
   Color = clBtnFace
@@ -25,11 +25,11 @@ object ConnectionsForm: TConnectionsForm
     Columns = <
       item
         AutoSize = True
-        Caption = #1053#1072#1079#1074#1072#1085#1080#1077
+        Caption = 'Name'
       end
       item
         AutoSize = True
-        Caption = 'IP '#1072#1076#1088#1077#1089
+        Caption = 'IP address'
       end>
     ReadOnly = True
     RowSelect = True
@@ -43,7 +43,7 @@ object ConnectionsForm: TConnectionsForm
     Top = 144
     Width = 75
     Height = 25
-    Caption = #1042#1099#1073#1088#1072#1090#1100
+    Caption = 'Select'
     TabOrder = 1
     OnClick = SelectBtnClick
   end
@@ -52,7 +52,7 @@ object ConnectionsForm: TConnectionsForm
     Top = 144
     Width = 75
     Height = 25
-    Caption = #1054#1090#1084#1077#1085#1072
+    Caption = 'Cancel'
     TabOrder = 2
     OnClick = CancelBtnClick
   end
@@ -60,18 +60,18 @@ object ConnectionsForm: TConnectionsForm
     Left = 16
     Top = 32
     object AddBtn: TMenuItem
-      Caption = #1044#1086#1073#1072#1074#1080#1090#1100
+      Caption = 'Add'
       OnClick = AddBtnClick
     end
     object EditBtn: TMenuItem
-      Caption = #1048#1079#1084#1077#1085#1080#1090#1100
+      Caption = 'Edit'
       OnClick = EditBtnClick
     end
     object Line: TMenuItem
       Caption = '-'
     end
     object RemBtn: TMenuItem
-      Caption = #1059#1076#1072#1083#1080#1090#1100
+      Caption = 'Remove'
       OnClick = RemBtnClick
     end
   end

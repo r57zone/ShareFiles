@@ -6,6 +6,8 @@ uses
   Windows, Messages, SysUtils, Variants, Classes, Graphics, Controls, Forms,
   Dialogs, StdCtrls, ExtCtrls, IniFiles, Menus, ShlObj;
 
+// Settings window
+// Окно настроек
 type
   TSettingsForm = class(TForm)
     PathReceiveFilesLbl: TLabel;
@@ -22,6 +24,10 @@ type
     RemBtn: TMenuItem;
     OkBtn: TButton;
     CancelBtn: TButton;
+    TrayCB: TCheckBox;
+    TrayLbl: TLabel;
+    ChecksumCB: TCheckBox;
+    ChecksumLbl: TLabel;
     procedure CancelBtnClick(Sender: TObject);
     procedure OkBtnClick(Sender: TObject);
     procedure AllowIPLBMouseDown(Sender: TObject; Button: TMouseButton;
@@ -30,6 +36,8 @@ type
     procedure EditBtnClick(Sender: TObject);
     procedure RemBtnClick(Sender: TObject);
     procedure FormShow(Sender: TObject);
+    procedure TrayLblClick(Sender: TObject);
+    procedure ChecksumLblClick(Sender: TObject);
     procedure FormCreate(Sender: TObject);
     procedure SelectFolderBtnClick(Sender: TObject);
   private
@@ -47,22 +55,38 @@ uses Unit1;
 
 {$R *.dfm}
 
+// Close without saving
+// Закрыть без сохранения
 procedure TSettingsForm.CancelBtnClick(Sender: TObject);
 begin
   Close;
 end;
 
+// Save the settings and apply them
+// Сохранить и применить настройки
 procedure TSettingsForm.OkBtnClick(Sender: TObject);
 var
-  Ini: TIniFile;
+  Ini: TIniFile; NewPort: integer;
 begin
+  NewPort:=StrToIntDef(PortEdt.Text, 5371);
+  if (NewPort < 1) or (NewPort > 65535) then NewPort:=5371;
   Ini:=TIniFile.Create(ExtractFilePath(ParamStr(0)) + 'Setup.ini');
   Ini.WriteString('Main', 'Path', PathEdt.Text);
   SavePath:=PathEdt.Text;
   Ini.WriteString('Main', 'IPsWithoutRequest', StringReplace(AllowIPLB.Items.Text, #13#10, ';', [rfReplaceAll]));
   AllowIPs.Text:=AllowIPLB.Items.Text;
-  Ini.WriteInteger('Main', 'Port', StrToIntDef(PortEdt.Text, 5371));
+  Ini.WriteInteger('Main', 'Port', NewPort);
+  MinimizeToTray:=TrayCB.Checked;
+  Ini.WriteBool('Main', 'MinimizeToTray', MinimizeToTray);
+  UseChecksum:=ChecksumCB.Checked;
+  Ini.WriteBool('Main', 'Checksum', UseChecksum);
   Ini.Free;
+  // The new port is applied immediately
+  // Новый порт применяется сразу
+  if NewPort <> ListenPort then begin
+    ListenPort:=NewPort;
+    Main.StartListener;
+  end;
   Close;
 end;
 
@@ -99,12 +123,15 @@ procedure TSettingsForm.FormShow(Sender: TObject);
 begin
   AllowIPLB.Items.Text:=AllowIPs.Text;
   PathEdt.Text:=SavePath;
+  PortEdt.Text:=IntToStr(ListenPort);
+  TrayCB.Checked:=MinimizeToTray;
+  ChecksumCB.Checked:=UseChecksum;
 end;
 
 procedure TSettingsForm.FormCreate(Sender: TObject);
 begin
   SetWindowLong(PortEdt.Handle, GWL_STYLE, GetWindowLong(PortEdt.Handle, GWL_STYLE) or ES_NUMBER);
-  PortEdt.Text:=IntToStr(Main.ServerSocket.Port);
+  PortEdt.Text:=IntToStr(ListenPort);
   Caption:=Main.SettingsBtn.Caption;
   OkBtn.Caption:=IDS_OK;
   CancelBtn.Caption:=IDS_CANCEL;
@@ -114,6 +141,8 @@ begin
   PathReceiveFilesLbl.Caption:=IDS_FOLDER_RECEIVING_FILES;
   PortLbl.Caption:=IDS_PORT;
   ReceiveAllowIPsLbl.Caption:=IDS_IPS_WITHOUT_ASKING;
+  TrayLbl.Caption:=IDS_MINIMIZE_TO_TRAY;
+  ChecksumLbl.Caption:=IDS_CHECKSUM;
 end;
 
 function BrowseFolderDialog(Title: PChar): string;
@@ -141,12 +170,24 @@ end;
 
 procedure TSettingsForm.SelectFolderBtnClick(Sender: TObject);
 var
-  TempPath: string; Ini: TIniFile;
+  TempPath: string;
 begin
   TempPath:=BrowseFolderDialog(PChar(IDS_SELECT_FOLDER));
   if TempPath = '' then Exit;
   if TempPath[Length(TempPath)] <> '\' then TempPath:=TempPath + '\';
   PathEdt.Text:=TempPath;
+end;
+
+// A click on the label toggles its check box
+// Щелчок по подписи переключает её флажок
+procedure TSettingsForm.TrayLblClick(Sender: TObject);
+begin
+  TrayCB.Checked:=not TrayCB.Checked;
+end;
+
+procedure TSettingsForm.ChecksumLblClick(Sender: TObject);
+begin
+  ChecksumCB.Checked:=not ChecksumCB.Checked;
 end;
 
 end.

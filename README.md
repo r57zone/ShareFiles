@@ -1,9 +1,8 @@
-[![EN](https://user-images.githubusercontent.com/9499881/33184537-7be87e86-d096-11e7-89bb-f3286f752bc6.png)](https://github.com/r57zone/ShareFiles/blob/master/README.md)
-[![RU](https://user-images.githubusercontent.com/9499881/27683795-5b0fbac6-5cd8-11e7-929c-057833e01fb1.png)](https://github.com/r57zone/ShareFiles/blob/master/README.RU.md) 
-← Choose language | Выберите язык
+[![EN](https://user-images.githubusercontent.com/9499881/33184537-7be87e86-d096-11e7-89bb-f3286f752bc6.png)](https://github.com/r57zone/ShareFiles/) **English** | 
+[![RU](https://user-images.githubusercontent.com/9499881/27683795-5b0fbac6-5cd8-11e7-929c-057833e01fb1.png)](README.RU.md) [Русский](README.RU.md)
 
 # ShareFiles
-App for file sharing on a local network (LAN) with Drag & Drop support.
+A local network (LAN) file-sharing application featuring Drag & Drop, system tray support, and checksum verification.
 
 
 The following languages are supported: English, Russian, Chinese (Simplified, Traditional), Spanish, Portuguese (Brazilian), French, German, Japanese, Arabic, Italian, Korean, Turkish, and Polish.
@@ -29,11 +28,20 @@ The following languages are supported: English, Russian, Chinese (Simplified, Tr
 ![](https://github.com/user-attachments/assets/02c377f8-feaf-420f-9453-f172b10455aa)
 
 ## Setup
-To send files, the program must be launched on two computers. On the sender's computer, drag and drop the required files or folder into the program interface and select a computer with the specified IP address — the file transfer will then begin.<br><br>
-To avoid selecting the IP address manually, you can run the program with the following parameter:<br>
->"C:\Program Files\ShareFiles\ShareFiles.exe" -d 192.168.0.2
+1. Extract the utility to `C:\Programs\ShareFiles`.
+2. Create a desktop shortcut. If you plan to use the application regularly, you can also add a shortcut to the Windows Startup folder: `%AppData%\Microsoft\Windows\Start Menu\Programs\Startup`.
 
-To prevent the program from asking for confirmation when receiving files, add the IP address in the settings.
+To transfer files, the application must be running on both computers. On the sending computer, drag and drop the desired files or folder into the application window and select the receiving computer from the list (its IP address must be added beforehand). The file transfer will then begin.
+
+To avoid selecting the IP address each time, you can launch the application with the `-d <IP>` parameter:
+
+    "C:\Programs\ShareFiles\ShareFiles.exe" -d 192.168.0.2
+
+To prevent the application from asking for confirmation when receiving files, add the sender's IP address to the settings.
+
+To send a specific file or folder, use the `-f <folder/file>` parameter:
+
+    "C:\Programs\ShareFiles\ShareFiles.exe" -d 192.168.0.2 -f "C:\Folder"
 
 ## Download
 >Supports Windows XP, 7, 8, 8.1, 10, and 11.
@@ -41,4 +49,4 @@ To prevent the program from asking for confirmation when receiving files, add th
 **[Download](https://github.com/r57zone/ShareFiles/releases)**
 
 ## Feedback
-`r57zone[at]gmail.com`
+`r57zone@gmail.com`

@@ -121,64 +121,42 @@ object Main: TMain
     Panels = <>
     SimplePanel = True
   end
-  object ClientSocket: TClientSocket
-    Active = False
-    ClientType = ctNonBlocking
-    Port = 0
-    OnConnect = ClientSocketConnect
-    OnDisconnect = ClientSocketDisconnect
-    OnRead = ClientSocketRead
-    OnError = ClientSocketError
-    Left = 232
-    Top = 8
-  end
-  object ServerSocket: TServerSocket
-    Active = False
-    Port = 0
-    ServerType = stNonBlocking
-    OnClientConnect = ServerSocketClientConnect
-    OnClientDisconnect = ServerSocketClientDisconnect
-    OnClientRead = ServerSocketClientRead
-    OnClientError = ServerSocketClientError
-    Left = 264
-    Top = 8
-  end
   object MainMenu: TMainMenu
     Left = 200
     Top = 8
     object FileBtn: TMenuItem
-      Caption = #1060#1072#1081#1083
+      Caption = 'File'
       object SettingsBtn: TMenuItem
-        Caption = #1053#1072#1089#1090#1088#1086#1081#1082#1080
+        Caption = 'Settings'
         OnClick = SettingsBtnClick
       end
       object Line: TMenuItem
         Caption = '-'
       end
       object ExitBtn: TMenuItem
-        Caption = #1042#1099#1093#1086#1076
+        Caption = 'Exit'
         OnClick = ExitBtnClick
       end
     end
     object ConsBtn: TMenuItem
-      Caption = #1055#1086#1076#1082#1083#1102#1095#1077#1085#1080#1103
+      Caption = 'Connections'
       object ConSelBtn: TMenuItem
-        Caption = #1042#1099#1073#1088#1072#1090#1100
+        Caption = 'Select'
         OnClick = ConSelBtnClick
       end
       object Line2: TMenuItem
         Caption = '-'
       end
       object AbortBtn: TMenuItem
-        Caption = #1055#1088#1077#1088#1074#1072#1090#1100
+        Caption = 'Abort'
         Enabled = False
-        OnClick = N5Click
+        OnClick = AbortBtnClick
       end
     end
     object HelpBtn: TMenuItem
-      Caption = #1057#1087#1088#1072#1074#1082#1072
+      Caption = 'Help'
       object AboutBtn: TMenuItem
-        Caption = #1054' '#1087#1088#1086#1075#1088#1072#1084#1084#1077'...'
+        Caption = 'About...'
         OnClick = AboutBtnClick
       end
     end
